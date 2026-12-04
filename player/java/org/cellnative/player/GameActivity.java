@@ -44,6 +44,7 @@ public class GameActivity extends SDLActivity {
 
     /** Change the frame-rate cap while playing (0 = off); false if the game's runtime is too old. */
     private static native boolean nativeSetFpsCap(float fps);
+    private static native boolean nativeCaptureFrame(String dir);
 
     /** The on-screen controls as pad port 0; false if the game's runtime is too old. */
     private static native boolean nativeSetPad(int buttons, int lx, int ly, int rx, int ry);
@@ -305,6 +306,10 @@ public class GameActivity extends SDLActivity {
         }), Ui.margins(Ui.fill(), this, 0, 10, 0, 0));
         box.addView(Ui.pill(this, "Frame rate cap: " + Settings.label(Settings.CAP_LABELS, Settings.CAP_VALUES, capNow)
                 .replace(" (as fast as the game runs)", ""), false, v -> chooseCap()), Ui.margins(Ui.fill(), this, 0, 10, 0, 0));
+        box.addView(Ui.pill(this, "Capture this picture for a bug report", false, v -> {
+            closePanel();
+            captureGraphics();
+        }), Ui.margins(Ui.fill(), this, 0, 10, 0, 0));
         box.addView(Ui.pill(this, "Stop the game", false, v -> stopGame()), Ui.margins(Ui.fill(), this, 0, 10, 0, 0));
         if (!statsWork) {
             TextView n = Ui.text(this, "This game's pack was made by an older CellNative: convert it again for the overlay.",
@@ -353,6 +358,63 @@ public class GameActivity extends SDLActivity {
     @Override
     public void setOrientationBis(int w, int h, boolean resizable, String hint) {
         setRequestedOrientation(orientation());
+    }
+
+    /** Write the next frame pass by pass (every image the game draws on the way to the screen)
+     *  and zip it to CellNative/captures on the phone's storage, to send with a bug report. */
+    private void captureGraphics() {
+        final Library.Game g = game();
+        final File root = new File(android.os.Environment.getExternalStorageDirectory(), "CellNative/captures");
+        final File dir = new File(root, g.id);
+        deleteTree(dir);
+        if (!dir.mkdirs() && !dir.isDirectory()) { toastHere("Could not create " + dir); return; }
+        boolean ok;
+        try {
+            ok = nativeCaptureFrame(dir.getAbsolutePath());
+        } catch (UnsatisfiedLinkError e) {
+            ok = false;
+        }
+        if (!ok) { toastHere("This game's pack was made by an older CellNative: convert it again to capture."); return; }
+        toastHere("Capturing…");
+        new Thread(() -> {
+            File done = new File(dir, "done.txt");
+            for (int i = 0; i < 300 && !done.exists(); i++) {
+                try { Thread.sleep(100); } catch (InterruptedException e) { return; }
+            }
+            final File zip = new File(root, g.id + "-graphics.zip");
+            String msg;
+            try {
+                File[] files = dir.listFiles();
+                if (!done.exists() || files == null) throw new java.io.IOException("the game drew no frame in 30 s");
+                try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(
+                        new java.io.BufferedOutputStream(new java.io.FileOutputStream(zip)))) {
+                    byte[] buf = new byte[1 << 16];
+                    for (File f : files) {
+                        z.putNextEntry(new java.util.zip.ZipEntry(f.getName()));
+                        try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+                            for (int n; (n = in.read(buf)) > 0; ) z.write(buf, 0, n);
+                        }
+                        z.closeEntry();
+                    }
+                }
+                deleteTree(dir);
+                msg = "Saved: CellNative/captures/" + zip.getName() + " (send this file)";
+            } catch (Exception e) {
+                msg = "Capture failed: " + e.getMessage();
+            }
+            final String m = msg;
+            ui.post(() -> toastHere(m));
+        }, "capture").start();
+    }
+
+    private void toastHere(String s) {
+        android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
     }
 
     private float hintedRate = -1f;

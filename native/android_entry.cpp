@@ -82,6 +82,24 @@ Java_org_cellnative_player_GameActivity_nativeSetFpsCap(JNIEnv*, jclass, jfloat 
     return JNI_TRUE;
 }
 
+/* In the draw engine of packs made by CellNative 0.6.28+. */
+extern "C" void rsx_draw_engine_capture_frame(const char* dir) __attribute__((weak));
+
+/* GameActivity.nativeCaptureFrame(dir): write the next frame pass by pass (images of every
+ * render target, passes.txt, draws.txt, then done.txt) into dir, for a graphics bug report.
+ * False if this game's runtime predates it. */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_cellnative_player_GameActivity_nativeCaptureFrame(JNIEnv* env, jclass, jstring jdir)
+{
+    if (!rsx_draw_engine_capture_frame || !jdir) return JNI_FALSE;
+    const char* dir = env->GetStringUTFChars(jdir, NULL);
+    if (!dir) return JNI_FALSE;
+    rsx_draw_engine_capture_frame(dir);
+    printf("[cellnative] graphics capture of the next frame into %s\n", dir);
+    env->ReleaseStringUTFChars(jdir, dir);
+    return JNI_TRUE;
+}
+
 extern "C" void ps3recomp_touch_pad_set(unsigned buttons, unsigned lx, unsigned ly,
                                         unsigned rx, unsigned ry) __attribute__((weak));
 
@@ -878,6 +896,10 @@ static void start_profiler()
      * the [prof] lines they say what a busy thread is doing, not just where. */
     setenv("PS3_HLE_TOP", "10", 0);
     setenv("PS3_POLLTOP", "10", 0);
+    /* ...and once a second what the sound output is doing: the loudest sample mixed
+     * (0 = the game is sending silence) and the block rate, silence share and underruns. */
+    setenv("AUDIO_PEAK", "1", 0);
+    setenv("AUDIO_RATE", "1", 0);
     const char* file = getenv("CELLNATIVE_PROFILE_FILE");
     if (file && *file) {                                   /* mkdir -p of its folder */
         char dir[1024];

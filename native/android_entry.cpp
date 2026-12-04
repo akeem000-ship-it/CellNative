@@ -51,7 +51,8 @@ static const char* kTag = "CellNative";
 
 /* Live numbers for the app's performance overlay, from the Vulkan backend's
  * once-a-second "[RSX FPS] display=.. guest=.. avg_ms=.. p95_ms=.." line. */
-static volatile float s_fps_display = -1.f, s_fps_guest = -1.f, s_ms_avg = -1.f, s_ms_p95 = -1.f;
+static volatile float s_fps_display = -1.f, s_fps_guest = -1.f, s_ms_avg = -1.f, s_ms_p95 = -1.f,
+                      s_ms_gpu_wait = -1.f;
 
 static void note_line(const char* line)
 {
@@ -59,6 +60,10 @@ static void note_line(const char* line)
     float d, g, a, p;
     if (sscanf(line, "[RSX FPS] display=%f guest=%f avg_ms=%f p95_ms=%f", &d, &g, &a, &p) == 4) {
         s_fps_display = d; s_fps_guest = g; s_ms_avg = a; s_ms_p95 = p;
+        /* gpu_wait_ms: time per frame the CPU side waited on the GPU or the display */
+        const char* w = strstr(line, "gpu_wait_ms=");
+        float gw;
+        if (w && sscanf(w, "gpu_wait_ms=%f", &gw) == 1) s_ms_gpu_wait = gw;
     }
 }
 
@@ -90,14 +95,15 @@ Java_org_cellnative_player_GameActivity_nativeSetPad(JNIEnv*, jclass, jint butto
     return JNI_TRUE;
 }
 
-/* GameActivity.nativeStats(): {display fps, game fps, average ms, p95 ms}, -1 until known. */
+/* GameActivity.nativeStats(): {display fps, game fps, average ms, p95 ms, GPU wait ms},
+ * -1 until known. (Packs before 0.6.27 return the first four.) */
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_org_cellnative_player_GameActivity_nativeStats(JNIEnv* env, jclass)
 {
-    jfloatArray out = env->NewFloatArray(4);
+    jfloatArray out = env->NewFloatArray(5);
     if (out) {
-        const jfloat v[4] = { s_fps_display, s_fps_guest, s_ms_avg, s_ms_p95 };
-        env->SetFloatArrayRegion(out, 0, 4, v);
+        const jfloat v[5] = { s_fps_display, s_fps_guest, s_ms_avg, s_ms_p95, s_ms_gpu_wait };
+        env->SetFloatArrayRegion(out, 0, 5, v);
     }
     return out;
 }

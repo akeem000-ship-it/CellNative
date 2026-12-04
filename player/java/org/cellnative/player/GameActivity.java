@@ -118,7 +118,11 @@ public class GameActivity extends SDLActivity {
         }
         overlay.setVisibility(View.VISIBLE);
         if (s == null || s[0] < 0) { overlay.setText("FPS  …"); return; }
-        overlay.setText(String.format(Locale.US, "FPS %.0f  ·  game %.0f  ·  %.1f ms", s[0], s[1], s[2]));
+        String text = String.format(Locale.US, "FPS %.0f  ·  game %.0f  ·  %.1f ms", s[0], s[1], s[2]);
+        // GPU wait: how long each frame the CPU side waited on the GPU or the display
+        // (near the frame time: the GPU is the limit; near 0: the CPU side is).
+        if (s.length > 4 && s[4] >= 0) text += String.format(Locale.US, "  ·  GPU wait %.0f ms", s[4]);
+        overlay.setText(text);
     }
 
     // ------------------------------------------------------------- on-screen controls

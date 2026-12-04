@@ -20,6 +20,14 @@ function(cellnative_game_target name)
         # Everything the title needs is inside libmain.so except libSDL2.so;
         # an unresolved symbol must fail the build, not the app launch.
         target_link_options(${name} PRIVATE "-Wl,--no-undefined" "-Wl,--wrap=exit" "-Wl,--wrap=_exit")
+        # Bind the library's own symbols to themselves. Every call between lifted
+        # functions in different files (and into the runtime: ps3_hle_call, the
+        # SPU channel calls) otherwise goes through a PLT stub, and every global
+        # through the GOT, because a default-visibility symbol in a shared library
+        # could be replaced by another library. Nothing replaces ours (the C++
+        # runtime is linked in statically; SDL finds SDL_main and ART the JNI
+        # entry points by name), so they become direct branches and addresses.
+        target_link_options(${name} PRIVATE "-Wl,-Bsymbolic")
         # The game's files are served from the APK (apkfs.cpp): every file call
         # the runtime makes inside libmain.so goes through these first.
         # getenv answers are cached (env_cache.c): the runtime checks debug switches

@@ -32,6 +32,43 @@ index f0a6fcb..1757357 100644
              "(-DCMAKE_OSX_ARCHITECTURES=arm64): host_fiber_aarch64.S is that ABI only, "
              "and a universal binary would need a second one.")
      endif()
+diff --git a/include/ps3emu/thread_name.h b/include/ps3emu/thread_name.h
+index da9c592..a9f96c8 100644
+--- a/include/ps3emu/thread_name.h
++++ b/include/ps3emu/thread_name.h
+@@ -3,10 +3,9 @@
+  * "audio mix", ...), so a debugger, a profiler or a per-thread CPU table can
+  * tell the guest's PPU and SPU threads and the runtime's own threads apart.
+  *
+- * Windows only for now: SetThreadDescription (Windows 10 1607 and later) is
+- * looked up at run time, so older systems just skip it. Elsewhere it does
+- * nothing; pthread_setname_np needs _GNU_SOURCE on glibc before the first
+- * pthread.h, which a header included this late cannot promise.
++ * Windows: SetThreadDescription (Windows 10 1607 and later), looked up at run
++ * time. Linux/Android: prctl(PR_SET_NAME), which keeps 15 characters, so put
++ * what tells threads apart first. Elsewhere it does nothing.
+  */
+ #ifndef PS3EMU_THREAD_NAME_H
+ #define PS3EMU_THREAD_NAME_H
+@@ -39,6 +38,18 @@ static inline void ps3_thread_name(const char* fmt, ...)
+     w[i] = 0;
+     set_desc(GetCurrentThread(), w);
+ }
++#elif defined(__linux__)   /* Linux and Android: prctl names the calling thread, no _GNU_SOURCE needed */
++#include <sys/prctl.h>
++static inline void ps3_thread_name(const char* fmt, ...)
++{
++    char s[64];
++    va_list ap;
++    va_start(ap, fmt);
++    vsnprintf(s, sizeof s, fmt, ap);
++    va_end(ap);
++    s[15] = 0;                         /* the kernel keeps 15 characters */
++    prctl(PR_SET_NAME, s, 0, 0, 0);
++}
+ #else
+ static inline void ps3_thread_name(const char* fmt, ...) { (void)fmt; }
+ #endif
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
 index ab241cf..b4609e3 100644
 --- a/libs/input/cellPad.c
@@ -332,10 +369,20 @@ index 341b710..770864b 100644
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..103cc47 100644
+index 623f285..fb708f2 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
-@@ -984,6 +984,106 @@ static int channel_is_mfc(uint32_t ch)
+@@ -38,6 +38,9 @@
+ #include <sched.h>   /* sched_yield */
+ #endif
+ #include <time.h>
++#if defined(__linux__)
++#include <sys/prctl.h>
++#endif
+ #include "../platform/win32_compat.h"
+ #include "ps3emu/log_first.h"
+ 
+@@ -984,6 +987,136 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -363,7 +410,29 @@ index 623f285..103cc47 100644
 +    uint32_t next, idle;
 +    unsigned long long run_start_us, wait_start_us;
 +    uint32_t nap_us;
++    /* SPU_IDLE_REPORT (default on, every 5 s): what this thread's reads were and why it woke */
++    unsigned long long rep_start_us, n_cmds, n_small, n_same, n_naps, nap_total_us, n_yields;
++    unsigned long long r_write, r_changed, r_slow;
 +} spu_idle_state;
++
++static void spu_idle_report(spu_idle_state* t, unsigned long long now)
++{
++    if (!t->rep_start_us) { t->rep_start_us = now; return; }
++    const unsigned long long span = now - t->rep_start_us;
++    if (span < 5000000ull) return;
++    char name[32] = "spu";
++#if defined(__linux__)
++    prctl(PR_GET_NAME, name, 0, 0, 0);
++#endif
++    fprintf(stderr, "[spu-idle] %s: %llu cmds, %llu small reads (%llu unchanged), slept %.0f%% (%llu naps), "
++                    "%llu yields; woke by write %llu, changed data %llu, slow run %llu\n",
++            name, t->n_cmds, t->n_small, t->n_same, 100.0 * (double)t->nap_total_us / (double)span, t->n_naps,
++            t->n_yields, t->r_write, t->r_changed, t->r_slow);
++    fflush(stderr);
++    t->rep_start_us = now;
++    t->n_cmds = t->n_small = t->n_same = t->n_naps = t->nap_total_us = t->n_yields = 0;
++    t->r_write = t->r_changed = t->r_slow = 0;
++}
 +
 +static uint64_t spu_idle_hash(const uint8_t* p, uint32_t n)
 +{
@@ -408,11 +477,15 @@ index 623f285..103cc47 100644
 +    }
 +    if (!s_on) return;
 +    static SPU_THREAD_LOCAL spu_idle_state t;
++    static int s_report = -1;
++    if (s_report < 0) { const char* e = getenv("SPU_IDLE_REPORT"); s_report = (e && e[0] == '0') ? 0 : 1; }
++    if (s_report && (++t.n_cmds & 1023) == 0) spu_idle_report(&t, spu_idle_now_us());
 +    const uint32_t c = cmd & 0xFF;
 +    const int atomic_get = (c == MFC_GETLLAR_CMD);
 +    const uint32_t size = atomic_get ? MFC_ATOMIC_LINE : ctx->mfc_size;
 +    const int small_get = atomic_get || (mfc_is_get(c) && !mfc_is_list(c) && size > 0 && size <= 256);
 +    if (!small_get) {                     /* a write, a list or a big read: work is happening */
++        if (t.idle) t.r_write++;
 +        t.idle = 0; t.wait_start_us = 0; t.nap_us = 0;
 +        return;
 +    }
@@ -425,24 +498,28 @@ index 623f285..103cc47 100644
 +        if (t.key[i] == key) { same = (t.hash[i] == h); t.hash[i] = h; goto found; }
 +    t.key[t.next] = key; t.hash[t.next] = h; t.next = (t.next + 1) & 7;
 +found:
-+    if (!same) { t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; return; }
++    t.n_small++;
++    if (!same) { if (t.idle) t.r_changed++; t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; return; }
++    t.n_same++;
 +    if (t.idle++ == 0) t.run_start_us = spu_idle_now_us();
 +    if (t.idle < s_polls) return;
 +    const unsigned long long now = spu_idle_now_us();
 +    if (!t.wait_start_us) {
 +        /* The whole run of unchanged reads came in fast: a poll loop, not a busy job. */
-+        if (now - t.run_start_us > (unsigned long long)s_polls * 20u) { t.idle = 0; return; }
++        if (now - t.run_start_us > (unsigned long long)s_polls * 20u) { t.r_slow++; t.idle = 0; return; }
 +        t.wait_start_us = now;
 +    }
-+    if (now - t.wait_start_us < 200u) { sched_yield(); return; }
++    if (now - t.wait_start_us < 200u) { t.n_yields++; sched_yield(); return; }
 +    t.nap_us = t.nap_us ? (t.nap_us * 2 > s_max_us ? s_max_us : t.nap_us * 2) : 20u;
++    const unsigned long long n0 = spu_idle_now_us();
 +    spu_idle_nap(t.nap_us);
++    t.n_naps++; t.nap_total_us += spu_idle_now_us() - n0;
 +}
 +
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +1118,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +1151,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -579,7 +656,7 @@ index 0000000..d05e3e1
 +uint32_t g_spu_image_src_ea, g_spu_image_ls_start, g_spu_image_span;
 +void spu_thread_publish_ctx(uint32_t tid, void* ctx) { (void)tid; (void)ctx; }
 diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
-index 6879b0e..a7ff30a 100644
+index 6879b0e..ea6c5b5 100644
 --- a/runtime/syscalls/lv2_register.c
 +++ b/runtime/syscalls/lv2_register.c
 @@ -654,6 +654,10 @@ static int64_t sys_spu_thread_initialize_handler(ppu_context* ctx)
@@ -593,6 +670,24 @@ index 6879b0e..a7ff30a 100644
      if (thread_num < 8)
          g->thread_indices[thread_num] = (uint32_t)(t - s_spu_threads);
  
+@@ -722,7 +726,7 @@ static void* spu_exec_thread_proc(void* arg)
+ #endif
+     spu_thread_t* t = (spu_thread_t*)arg;
+     { const spu_group_t* g = spu_find_group(t->group_id);
+-      ps3_thread_name("spu %s:%u", g && g->name[0] ? g->name : "group", t->index); }
++      ps3_thread_name("spu%u %s", t->index, g && g->name[0] ? g->name : "group"); }
+     spu_lifted_thread_result r;
+     spu_lifted_thread_run(t->sctx, &r);
+     t->exit_status = r.exit_status;
+@@ -763,7 +767,7 @@ static void* spu_fallback_thread_proc(void* arg)
+ #endif
+     spu_thread_t* t = (spu_thread_t*)arg;
+     { const spu_group_t* g = spu_find_group(t->group_id);
+-      ps3_thread_name("spu-hle %s:%u", g && g->name[0] ? g->name : "group", t->index); }
++      ps3_thread_name("spuh%u %s", t->index, g && g->name[0] ? g->name : "group"); }
+     int32_t rc = 0;
+     if (t->fb_handler) {
+         rc = t->fb_handler(t->tid, t->args_ea, t->args_size, t->fb_user);
 @@ -976,7 +980,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
      /* Starting a group whose thread is still running is ESTAT. For a lifted
       * thread it would run spu_lifted_thread_setup over the live context and

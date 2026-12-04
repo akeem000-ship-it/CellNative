@@ -165,6 +165,9 @@ public class GamePageActivity extends Activity {
                 Settings.ORIENT, Settings.ORIENT_LABELS, Settings.ORIENT_VALUES);
         setting("Performance overlay", "Frames per second and frame time in the corner while you play.",
                 Settings.OVERLAY, new String[] { "Off", "On" }, new String[] { "off", "on" });
+        setting("CPU profile", "Records which parts of the game use the most time. Convert again with the phone "
+                        + "connected and CellNative optimises those parts harder. Runs a little slower while on.",
+                Settings.PROFILE, new String[] { "Off", "On" }, new String[] { "off", "on" });
         note("The frame rate cap can also be changed while playing: press Back.");
     }
 

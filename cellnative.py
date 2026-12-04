@@ -33,7 +33,7 @@ import urllib.request
 import zipfile
 
 APP_NAME = "CellNative"
-APP_VERSION = "0.6.23"
+APP_VERSION = "0.6.24"
 PACKAGE_PREFIX = "org.cellnative.game."
 
 # Where CellNative's own files are: next to this script, or inside the .exe.
@@ -907,6 +907,13 @@ def _lifter_key(tools):
     return sha256(os.path.join(tools, "ppu_lifter.py")) + ":" + sha256(os.path.join(tools, "ppu_loader.py"))
 
 
+def _stamp_hot(stamp_path):
+    try:
+        return json.loads(open(stamp_path).read()).get("hot", "")
+    except (OSError, ValueError):
+        return None
+
+
 def _same_lift(stamp_path, want):
     """An earlier translation is reused only if the EBOOT, the lifter and the file size all match."""
     try:
@@ -917,28 +924,98 @@ def _same_lift(stamp_path, want):
     if "bundle" in have:      # 0.6.1 / 0.6.2 stamp
         have = {"elf": have.get("elf"), "chunk_lines": have.get("chunk_lines"),
                 "lifter": _E85647A_LIFTER if str(have["bundle"]).startswith("ps3recomp-e85647a") else None}
+    have.setdefault("hot", "")    # stamps before hot-function lists
     return have == want
 
 
-def lift(tc, elf, work, log, rep):
+HOT_MAX = 400          # at most this many functions get the extra optimisation
+HOT_SHARE = 0.90       # ... chosen busiest first until they cover this share of the game code's samples
+
+
+def hot_functions(tc, tid, work, rep):
+    """The game's busiest PPU functions, from the CPU profile the phone app records (game page >
+    Performance > CPU profile). The profile is fetched from a connected phone when there is one,
+    else the last one fetched (or one put in <CellNative>/profiles/<ID>.txt by hand) is used.
+    Writes <work>/hot_functions.txt and returns its path, or None without a profile."""
+    local_dir = os.path.join(tc.home, "profiles")
+    os.makedirs(local_dir, exist_ok=True)
+    local = os.path.join(local_dir, f"{tid}.txt")
+    try:
+        if os.path.exists(tc.adb()):
+            out = _adb(tc, ["devices"], check=False, timeout=15)
+            devices = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("\tdevice") or l.strip().endswith(" device")]
+            if len(devices) == 1:
+                p = subprocess.run([tc.adb(), "pull", f"{PHONE_DIR}/profiles/{tid}.txt", local + ".new"],
+                                   capture_output=True, text=True, errors="replace", creationflags=_NO_WINDOW, timeout=60)
+                if p.returncode == 0 and os.path.exists(local + ".new") and os.path.getsize(local + ".new") > 0:
+                    os.replace(local + ".new", local)
+                    rep.log("Fetched this game's CPU profile from the phone")
+    except Exception:
+        pass
+    for leftover in (local + ".new",):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+    hot_path = os.path.join(work, "hot_functions.txt")
+    if not os.path.exists(local):
+        if os.path.exists(hot_path):
+            os.remove(hot_path)
+        return None
+    counts = {}
+    total = 0
+    with open(local, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) < 2 or line.startswith("#") or not parts[0].isdigit():
+                continue
+            n = int(parts[0])
+            total += n
+            if parts[1].startswith("func_"):
+                counts[parts[1]] = counts.get(parts[1], 0) + n
+    game = sum(counts.values())
+    if game == 0:
+        return None
+    picked, acc = [], 0
+    for name, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        if len(picked) >= HOT_MAX or acc >= HOT_SHARE * game or n * 2000 < game:
+            break
+        picked.append(name)
+        acc += n
+    with open(hot_path, "w") as f:
+        f.write("\n".join(sorted(picked)) + "\n")
+    rep.log(f"CPU profile: {len(picked)} busiest game functions ({100.0 * acc / game:.0f}% of the game code's time, "
+            f"{total:,} samples) get full optimisation")
+    return hot_path
+
+
+def lift(tc, elf, work, log, rep, hot=None):
     tools = os.path.join(tc.ps3recomp, "tools")
     analysis = os.path.join(work, "analysis")
     recomp = os.path.join(work, "recompiled")
     stamp_path = os.path.join(work, "lift.stamp")
-    stamp = json.dumps({"elf": sha256(elf), "lifter": _lifter_key(tools), "chunk_lines": CHUNK_LINES})
+    hot_key = sha256(hot) if hot else ""
+    stamp = json.dumps({"elf": sha256(elf), "lifter": _lifter_key(tools), "chunk_lines": CHUNK_LINES, "hot": hot_key})
     if _same_lift(stamp_path, stamp) and os.path.exists(os.path.join(recomp, "lift.json")):
         with open(os.path.join(recomp, "lift.json")) as f:
             lstats = json.load(f)
         rep.log(f"Reusing the earlier translation ({lstats['cpp_files']} C++ files): the EBOOT has not changed")
         return recomp, lstats
+    # Only the hot list changed: keep the function list and the files, so the lifter's
+    # write-if-changed leaves every chunk without a hot function as it was (no recompile).
+    only_hot = _same_lift(stamp_path, json.dumps(dict(json.loads(stamp), hot=_stamp_hot(stamp_path))))
     if os.path.exists(stamp_path):
         os.remove(stamp_path)
-    for d in (analysis, recomp):
-        if os.path.isdir(d):
-            shutil.rmtree(d)
-    rep.stage("Finding the game's functions")
-    run([tc.python(), os.path.join(tools, "ppu_loader.py"), elf, "-o", analysis], rep, log=log)
-    funcs = glob.glob(os.path.join(analysis, "*.functions.json"))
+    funcs = glob.glob(os.path.join(analysis, "*.functions.json")) if only_hot else []
+    if not funcs:
+        # The translated files stay: the lifter rewrites only those whose text changed and
+        # removes the ones it no longer makes, so after a CellNative update (or a new hot list)
+        # Ninja recompiles just what is really different instead of every file of the game.
+        if os.path.isdir(analysis):
+            shutil.rmtree(analysis)
+        rep.stage("Finding the game's functions")
+        run([tc.python(), os.path.join(tools, "ppu_loader.py"), elf, "-o", analysis], rep, log=log)
+        funcs = glob.glob(os.path.join(analysis, "*.functions.json"))
+    else:
+        rep.log("Only the hot-function list changed: re-translating without searching for functions again")
     if not funcs:
         raise CellNativeError("the function finder produced no function list (see the log)")
     funcs = funcs[0]
@@ -949,7 +1026,8 @@ def lift(tc, elf, work, log, rep):
     rep.stage("Translating PS3 code to C++")
     t0 = time.time()
     run([tc.python(), os.path.join(tools, "ppu_lifter.py"), elf, "--functions", funcs,
-         "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES)], rep, log=log)
+         "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES)]
+        + (["--hot-functions", hot] if hot else []), rep, log=log)
     srcs = [f for f in os.listdir(recomp) if f.endswith((".c", ".cpp"))]
     sizes = [os.path.getsize(os.path.join(recomp, f)) for f in srcs]
     size = sum(sizes)
@@ -1010,13 +1088,24 @@ def make_project(tc, work):
     # Files the compiler crashed on even one at a time are listed in <work>/o0_sources.txt
     # (compile_native) and built with -O0, which skips the passes that crash on giant functions.
     at = s.index("endif()", s.index('-O1;-g0")')) + len("endif()")
-    s = s[:at] + O0_SNIPPET + s[at:]
+    s = s[:at] + HOT_SNIPPET + O0_SNIPPET + s[at:]
     s = s.replace("install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)",
                   "install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin LIBRARY DESTINATION lib)")
     with open(cml, "w", encoding="utf-8") as f:
         f.write(s)
     return proj
 
+
+# The busiest functions (from the phone's CPU profile, see hot_functions) are lifted into
+# ppu_recomp_hot.cpp, a few hundred functions: small enough for -O2 to be cheap.
+HOT_SNIPPET = r"""
+file(GLOB CELLNATIVE_HOT_SOURCES "${RECOMP_DIR}/*_hot.cpp")
+if(CELLNATIVE_HOT_SOURCES)
+    message(STATUS "CellNative: hot functions built with -O2")
+    set_source_files_properties(${CELLNATIVE_HOT_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-w;-ffp-contract=off;-O2;-g0")
+endif()
+"""
 
 O0_SNIPPET = r"""
 set(CELLNATIVE_O0_LIST "${CMAKE_CURRENT_SOURCE_DIR}/../o0_sources.txt")
@@ -1429,7 +1518,8 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     rep.log(f"EBOOT: {info['elf']}")
 
     rep.progress(0.01, "finding functions")
-    recomp, lstats = lift(tc, info["elf"], work, log, rep)
+    hot = hot_functions(tc, tid, work, rep)
+    recomp, lstats = lift(tc, info["elf"], work, log, rep, hot=hot)
     stats.update(lstats)
     stats["lift_s"] = round(time.time() - t_start)
     rep.progress(0.12, "configuring")

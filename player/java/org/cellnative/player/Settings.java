@@ -29,7 +29,7 @@ final class Settings {
     static final String CAP = "fps_cap", OVERLAY = "overlay", LANG = "language", SOUND = "sound", HZ = "refresh",
             FG = "framegen", FG_MODE = "framegen_mode", EXTRA = "extra_env",
             CONTROLS = "touch_controls", CONTROLS_SIZE = "touch_size", CONTROLS_OPACITY = "touch_opacity",
-            ORIENT = "orientation";
+            ORIENT = "orientation", PROFILE = "cpu_profile";
     // screen orientation while playing
     static final String[] ORIENT_LABELS = { "Landscape", "Any direction", "Portrait" };
     static final String[] ORIENT_VALUES = { "landscape", "auto", "portrait" };
@@ -64,6 +64,7 @@ final class Settings {
             case HZ: return defaults(c).getString("def_" + HZ, "auto");
             case FG: return defaults(c).getString("def_" + FG, "off");
             case FG_MODE: return defaults(c).getString("def_" + FG_MODE, "balanced");
+            case PROFILE: return "off";      // per game only, never a default
             case ORIENT: return defaults(c).getString("def_" + ORIENT, "landscape");
             case CONTROLS: return defaults(c).getString("def_" + CONTROLS, "auto");
             case CONTROLS_SIZE: return defaults(c).getString("def_" + CONTROLS_SIZE, "medium");
@@ -107,6 +108,12 @@ final class Settings {
         String lang = get(c, g, LANG);
         if (!lang.isEmpty()) e.append("PS3_LANG=").append(lang).append('\n');
         if (get(c, g, SOUND).equals("off")) e.append("PS3_MUTE=1\n");
+        if (g != null && get(c, g, PROFILE).equals("on")) {
+            // Where the PC converter fetches it (adb pull) to optimise the busiest code harder.
+            java.io.File f = new java.io.File(android.os.Environment.getExternalStorageDirectory(),
+                    "CellNative/profiles/" + g.id + ".txt");
+            e.append("CELLNATIVE_PROFILE=1\n").append("CELLNATIVE_PROFILE_FILE=").append(f.getAbsolutePath()).append('\n');
+        }
         // Game page > Storage > Extra settings: NAME=value lines for troubleshooting (this game only)
         if (g != null) for (String line : g.settings.optString(EXTRA).split("\n")) {
             line = line.trim();

@@ -406,6 +406,233 @@ static void* cpu_report_thread(void*)
     return NULL;
 }
 
+/* ---- CPU profile ------------------------------------------------------------------
+ * Opt-in (game page > Performance > CPU profile, CELLNATIVE_PROFILE=1): SIGPROF every 2 ms
+ * of the process's CPU time lands on whichever thread is using the CPU, and the handler
+ * records where it was. Every 10 s a [prof] line names the busiest functions -- the game's
+ * own (func_XXXXXXXX: PPU code, spu_func_XXXXX: SPU code) and the runtime's -- and the
+ * running totals, merged with earlier sessions, go to CELLNATIVE_PROFILE_FILE, which the PC
+ * converter fetches to compile the busiest game functions with more optimisation.
+ *
+ * Off by default: a signal can cut a sleep short (nanosleep returns early), which the
+ * runtime tolerates but which is not free. */
+#include <ucontext.h>
+#include <sys/time.h>
+#include <sys/syscall.h>
+#include <atomic>
+#include <unordered_map>
+
+enum { PROF_RING = 1 << 17 };
+static uintptr_t s_prof_pc[PROF_RING];
+static int s_prof_tid[PROF_RING];
+static std::atomic<uint32_t> s_prof_w{0};
+
+static void prof_signal(int, siginfo_t*, void* ucv)
+{
+    const int saved = errno;
+    const ucontext_t* uc = (const ucontext_t*)ucv;
+#if defined(__aarch64__)
+    const uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+#elif defined(__x86_64__)
+    const uintptr_t pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#else
+    const uintptr_t pc = 0;
+#endif
+    const uint32_t i = s_prof_w.fetch_add(1, std::memory_order_relaxed) & (PROF_RING - 1);
+    s_prof_pc[i] = pc;
+    s_prof_tid[i] = (int)syscall(SYS_gettid);
+    errno = saved;
+}
+
+struct ProfSym { std::string name, kind; };
+
+static std::string prof_short(const char* sname)
+{
+    std::string n = sname;
+    const size_t k = n.find("_spu_func_");
+    if (k != std::string::npos) return n.substr(k + 1);          /* spu_<image hash>_spu_func_X -> spu_func_X */
+    return n;
+}
+
+static std::string prof_kind(const std::string& name, const char* file)
+{
+    if (name.compare(0, 5, "func_") == 0) return "game PPU code";
+    if (name.compare(0, 9, "spu_func_") == 0) return "game SPU code";
+    std::string f = file ? file : "";
+    if (f.find("libgame") != std::string::npos) return "runtime";
+    if (f.find("libc.so") != std::string::npos || f.find("libm.so") != std::string::npos) return "libc";
+    if (f.find("vulkan") != std::string::npos || f.find("adreno") != std::string::npos
+        || f.find("libgsl") != std::string::npos || f.find("llvm") != std::string::npos) return "GPU driver";
+    if (f.find("SDL") != std::string::npos) return "SDL";
+    return "other";
+}
+
+static std::string prof_thread_name(int tid)
+{
+    char path[64], buf[32] = {0};
+    snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return "?";
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' ')) buf[--n] = 0;
+    return n > 0 ? std::string(buf) : std::string("?");
+}
+
+static void* prof_thread(void*)
+{
+    prctl(PR_SET_NAME, "cn profiler", 0, 0, 0);
+    const char* file = getenv("CELLNATIVE_PROFILE_FILE");
+    std::unordered_map<uintptr_t, int> pc_sym;          /* pc -> symbol index */
+    std::vector<ProfSym> syms;
+    std::unordered_map<std::string, int> sym_index;
+    std::unordered_map<std::string, unsigned long long> total;   /* name -> samples, all sessions */
+    std::unordered_map<std::string, std::string> top_thread;     /* name -> busiest thread seen */
+    std::unordered_map<int, std::string> tnames;
+    if (file && *file) {                                   /* earlier sessions */
+        FILE* f = fopen(file, "r");
+        if (f) {
+            char line[512], name[384], th[64];
+            unsigned long long n;
+            while (fgets(line, sizeof line, f)) {
+                if (line[0] == '#') continue;
+                th[0] = 0;
+                if (sscanf(line, "%llu %383s %63[^\n]", &n, name, th) >= 2) {
+                    total[name] += n;
+                    if (th[0]) top_thread[name] = th;
+                }
+            }
+            fclose(f);
+        }
+    }
+    uint32_t r = s_prof_w.load(std::memory_order_acquire);
+    unsigned long long session = 0;
+    for (;;) {
+        sleep(10);
+        const uint32_t w = s_prof_w.load(std::memory_order_acquire);
+        uint32_t n = w - r;
+        if (n > PROF_RING) { r = w - PROF_RING; n = PROF_RING; }
+        std::unordered_map<int, unsigned> counts;                   /* symbol -> samples (interval) */
+        std::unordered_map<std::string, unsigned> kinds;
+        std::unordered_map<int, std::unordered_map<int, unsigned>> by_thread;
+        for (uint32_t k = 0; k < n; k++, r++) {
+            const uint32_t i = r & (PROF_RING - 1);
+            const uintptr_t pc = s_prof_pc[i];
+            int si;
+            auto it = pc_sym.find(pc);
+            if (it != pc_sym.end()) si = it->second;
+            else {
+                Dl_info info;
+                std::string name, kind;
+                if (pc && dladdr((void*)pc, &info) && info.dli_sname) {
+                    name = prof_short(info.dli_sname);
+                    kind = prof_kind(name, info.dli_fname);
+                } else if (pc && dladdr((void*)pc, &info) && info.dli_fname) {
+                    const char* b = strrchr(info.dli_fname, '/');
+                    name = std::string("[") + (b ? b + 1 : info.dli_fname) + "]";
+                    kind = prof_kind(name, info.dli_fname);
+                } else {
+                    name = "[unknown]";
+                    kind = "other";
+                }
+                auto si_it = sym_index.find(name);
+                if (si_it == sym_index.end()) {
+                    si = (int)syms.size();
+                    syms.push_back({ name, kind });
+                    sym_index[name] = si;
+                } else si = si_it->second;
+                if (pc_sym.size() < 2000000) pc_sym[pc] = si;
+            }
+            counts[si]++;
+            kinds[syms[si].kind]++;
+            by_thread[si][s_prof_tid[i]]++;
+        }
+        if (!n) continue;
+        session += n;
+        std::vector<std::pair<unsigned, int>> order;
+        for (auto& kv : counts) order.push_back({ kv.second, kv.first });
+        std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string line;
+        char item[256];
+        for (size_t k = 0; k < order.size(); k++) {
+            const int si = order[k].second;
+            int best_tid = 0; unsigned best = 0;
+            for (auto& t : by_thread[si]) if (t.second > best) { best = t.second; best_tid = t.first; }
+            auto tn = tnames.find(best_tid);
+            if (tn == tnames.end()) tn = tnames.emplace(best_tid, prof_thread_name(best_tid)).first;
+            total[syms[si].name] += order[k].first;
+            top_thread[syms[si].name] = tn->second;
+            if (k < 15) {
+                snprintf(item, sizeof item, "%s%.1f%% %s [%s]", k ? " | " : "", 100.0 * order[k].first / n,
+                         syms[si].name.c_str(), tn->second.c_str());
+                line += item;
+            }
+        }
+        std::string kline;
+        std::vector<std::pair<unsigned, std::string>> korder;
+        for (auto& kv : kinds) korder.push_back({ kv.second, kv.first });
+        std::sort(korder.begin(), korder.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (size_t k = 0; k < korder.size(); k++) {
+            snprintf(item, sizeof item, "%s%s %.0f%%", k ? ", " : "", korder[k].second.c_str(), 100.0 * korder[k].first / n);
+            kline += item;
+        }
+        printf("[prof] %u samples in 10 s: %s\n", n, kline.c_str());
+        printf("[prof] busiest: %s\n", line.c_str());
+        fflush(stdout);
+        if (file && *file) {
+            std::vector<std::pair<unsigned long long, std::string>> all;
+            for (auto& kv : total) all.push_back({ kv.second, kv.first });
+            std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string tmp = std::string(file) + ".tmp";
+            FILE* f = fopen(tmp.c_str(), "w");
+            if (f) {
+                fprintf(f, "# CellNative CPU profile: samples, function, busiest thread (all sessions)\n");
+                for (size_t k = 0; k < all.size() && k < 5000; k++)
+                    fprintf(f, "%llu %s %s\n", all[k].first, all[k].second.c_str(), top_thread[all[k].second].c_str());
+                fclose(f);
+                rename(tmp.c_str(), file);
+            } else {
+                static int said = 0;
+                if (!said) { said = 1; printf("[prof] cannot write %s: %s\n", file, strerror(errno)); }
+            }
+        }
+    }
+    return NULL;
+}
+
+static void start_profiler()
+{
+    const char* e = getenv("CELLNATIVE_PROFILE");
+    if (!e || e[0] != '1') return;
+    const char* file = getenv("CELLNATIVE_PROFILE_FILE");
+    if (file && *file) {                                   /* mkdir -p of its folder */
+        char dir[1024];
+        snprintf(dir, sizeof dir, "%s", file);
+        char* slash = strrchr(dir, '/');
+        if (slash) {
+            *slash = 0;
+            for (char* p = dir + 1; *p; p++)
+                if (*p == '/') { *p = 0; mkdir(dir, 0775); *p = '/'; }
+            mkdir(dir, 0775);
+        }
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = prof_signal;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGPROF, &sa, NULL);
+    pthread_t t;
+    if (pthread_create(&t, NULL, prof_thread, NULL) != 0) return;
+    pthread_detach(t);
+    struct itimerval it;
+    it.it_interval.tv_sec = 0; it.it_interval.tv_usec = 2000;
+    it.it_value = it.it_interval;
+    setitimer(ITIMER_PROF, &it, NULL);
+    printf("[cellnative] CPU profile on (sampling every 2 ms of CPU time)%s%s\n",
+           file && *file ? ", saved to " : "", file && *file ? file : "");
+}
+
 static void start_cpu_report()
 {
     const char* e = getenv("CELLNATIVE_CPU");
@@ -462,6 +689,14 @@ int SDL_main(int argc, char** argv)
         mkdir(tmp, 0700);
         if (chdir(root) != 0) printf("[cellnative] chdir(%s) failed: %s\n", root, strerror(errno));
         setenv("PS3_VFS_ROOT", root, 1);
+        /* Shader caches, kept between runs so each shader's translation and the GPU driver's
+         * compile happen once ever, not once per run (a hitch each time). A dot name: no
+         * PS3 path can map here. */
+        std::string sc = std::string(root) + "/.cellnative_shadercache";
+        mkdir(sc.c_str(), 0700);
+        mkdir((sc + "/spirv").c_str(), 0700);
+        setenv("PS3RECOMP_SPIRV_CACHE", (sc + "/spirv").c_str(), 0);
+        setenv("PS3RECOMP_VK_PIPELINE_CACHE", (sc + "/vk_pipelines.bin").c_str(), 0);
     }
 
     printf("[cellnative] ELF:      %s\n", argv[1]);
@@ -492,6 +727,7 @@ int SDL_main(int argc, char** argv)
     }
 
     start_cpu_report();
+    start_profiler();
     char* args[] = { argv[0], argv[1], NULL };
     const int rc = cellnative_port_main(2, args);
     printf("[cellnative] title returned %d\n", rc);

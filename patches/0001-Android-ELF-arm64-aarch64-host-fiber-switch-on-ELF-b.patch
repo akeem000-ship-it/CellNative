@@ -166,7 +166,7 @@ index ca65aa3..2fb524e 100644
      printf("test_pad_keyboard: ok\n");
      return 0;
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index 6f32585..b09a6ca 100644
+index 6f32585..95969e2 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
 @@ -76,6 +76,7 @@
@@ -186,7 +186,89 @@ index 6f32585..b09a6ca 100644
      u32              sc_count;
      VkImage          sc_images[8];
      VkSemaphore      sc_done[8];      /* per image: the present waits on it */
-@@ -614,8 +617,48 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
+@@ -354,6 +357,81 @@ static int vk_load_wsi_device_functions(void)
+     return 0;
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * Pipeline cache on disk (PS3RECOMP_VK_PIPELINE_CACHE=<file>)
++ *
++ * Every guest shader pair becomes a Vulkan pipeline that the driver compiles the
++ * first time it is drawn: a hitch, and on a phone a long one. A VkPipelineCache
++ * kept in a file across runs lets the driver skip that work for every pipeline it
++ * has compiled before. The file is read once at start (a driver ignores data from
++ * another driver or GPU) and written whenever new pipelines were created, at most
++ * every 10 s: on Android a game is usually killed rather than shut down.
++ * -------------------------------------------------------------------------*/
++static double vk_now_seconds(void);
++static PFN_vkCreatePipelineCache  pvkCreatePipelineCache;
++static PFN_vkGetPipelineCacheData pvkGetPipelineCacheData;
++static PFN_vkDestroyPipelineCache pvkDestroyPipelineCache;
++static VkPipelineCache s_pcache = VK_NULL_HANDLE;
++static char s_pcache_path[1024];
++static volatile int s_pcache_dirty;
++static double s_pcache_saved_at;
++
++static void vk_pcache_open(void)
++{
++    const char* path = getenv("PS3RECOMP_VK_PIPELINE_CACHE");
++    if (!path || !*path) return;
++    pvkCreatePipelineCache = (PFN_vkCreatePipelineCache)pvkGetDeviceProcAddr(s_vk.device, "vkCreatePipelineCache");
++    pvkGetPipelineCacheData = (PFN_vkGetPipelineCacheData)pvkGetDeviceProcAddr(s_vk.device, "vkGetPipelineCacheData");
++    pvkDestroyPipelineCache = (PFN_vkDestroyPipelineCache)pvkGetDeviceProcAddr(s_vk.device, "vkDestroyPipelineCache");
++    if (!pvkCreatePipelineCache || !pvkGetPipelineCacheData) return;
++    snprintf(s_pcache_path, sizeof s_pcache_path, "%s", path);
++    void* data = NULL;
++    size_t size = 0;
++    FILE* f = fopen(path, "rb");
++    if (f) {
++        fseek(f, 0, SEEK_END);
++        long n = ftell(f);
++        fseek(f, 0, SEEK_SET);
++        if (n > 0 && n < (64L << 20) && (data = malloc((size_t)n)) != NULL && fread(data, 1, (size_t)n, f) == (size_t)n)
++            size = (size_t)n;
++        fclose(f);
++    }
++    VkPipelineCacheCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
++                                     .initialDataSize = size, .pInitialData = size ? data : NULL };
++    VkResult r = pvkCreatePipelineCache(s_vk.device, &ci, NULL, &s_pcache);
++    if (r != VK_SUCCESS && size) {             /* unusable data: start empty */
++        ci.initialDataSize = 0; ci.pInitialData = NULL;
++        r = pvkCreatePipelineCache(s_vk.device, &ci, NULL, &s_pcache);
++    }
++    free(data);
++    if (r != VK_SUCCESS) { s_pcache = VK_NULL_HANDLE; return; }
++    VK_LOG("pipeline cache: %s (%zu KB from earlier runs)\n", path, size / 1024);
++}
++
++static void vk_pcache_save(int force)
++{
++    if (!s_pcache || !s_pcache_dirty) return;
++    const double now = vk_now_seconds();
++    if (!force && now - s_pcache_saved_at < 10.0) return;
++    s_pcache_saved_at = now;
++    s_pcache_dirty = 0;
++    size_t size = 0;
++    if (pvkGetPipelineCacheData(s_vk.device, s_pcache, &size, NULL) != VK_SUCCESS || !size) return;
++    void* data = malloc(size);
++    if (!data) return;
++    if (pvkGetPipelineCacheData(s_vk.device, s_pcache, &size, data) == VK_SUCCESS) {
++        char tmp[1040];
++        snprintf(tmp, sizeof tmp, "%s.tmp", s_pcache_path);
++        FILE* f = fopen(tmp, "wb");
++        if (f) {
++            const int ok = fwrite(data, 1, size, f) == size;
++            fclose(f);
++            if (ok) rename(tmp, s_pcache_path); else remove(tmp);
++        }
++    }
++    free(data);
++}
++
+ /* ---------------------------------------------------------------------------
+  * Device selection: PS3RECOMP_VK_DEVICE if set, else the first discrete GPU,
+  * else integrated, else anything that is not a CPU rasteriser, else whatever
+@@ -614,8 +692,48 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
      return r;
  }
  
@@ -235,7 +317,27 @@ index 6f32585..b09a6ca 100644
      pthread_mutex_lock(&s_vk.queue_mu);
      const VkResult r = pvkQueuePresentKHR(s_vk.queue, pi);
      pthread_mutex_unlock(&s_vk.queue_mu);
-@@ -2033,6 +2076,23 @@ static int vk_create_swapchain(void)
+@@ -1090,7 +1208,8 @@ static VkPipeline vk_get_pipeline(int ztest, int zwrite, u32 cmp)
+         .pDynamicState = &dy, .layout = s_vk.pipe_layout, .renderPass = s_vk.render_pass,
+         .subpass = 0 };
+     VkPipeline p = VK_NULL_HANDLE;
+-    VkResult r = pvkCreateGraphicsPipelines(s_vk.device, VK_NULL_HANDLE, 1, &gci, NULL, &p);
++    VkResult r = pvkCreateGraphicsPipelines(s_vk.device, s_pcache, 1, &gci, NULL, &p);
++    if (r == VK_SUCCESS) s_pcache_dirty = 1;
+     if (r != VK_SUCCESS) { VK_LOG("vkCreateGraphicsPipelines failed (%d)\n", (int)r); return VK_NULL_HANDLE; }
+     s_vk.pipelines[slot] = p;
+     return p;
+@@ -1431,7 +1550,8 @@ static VkPipeline vk_guest_pipeline(int vs, int fs, int ztest, int zwrite, u32 c
+         .pDynamicState = &dy, .layout = s_g.pipe_layout, .renderPass = s_vk.render_pass,
+         .subpass = 0 };
+     VkPipeline p = VK_NULL_HANDLE;
+-    VkResult r = pvkCreateGraphicsPipelines(s_vk.device, VK_NULL_HANDLE, 1, &gci, NULL, &p);
++    VkResult r = pvkCreateGraphicsPipelines(s_vk.device, s_pcache, 1, &gci, NULL, &p);
++    if (r == VK_SUCCESS) s_pcache_dirty = 1;
+     if (r != VK_SUCCESS) {
+         VK_LOG("guest pipeline: vkCreateGraphicsPipelines failed (%d)\n", (int)r);
+         return VK_NULL_HANDLE;
+@@ -2033,6 +2153,28 @@ static int vk_create_swapchain(void)
      }
      if (!ext.width || !ext.height) return 1;   /* minimized: no drawable area, try again once it is shown */
  
@@ -250,7 +352,12 @@ index 6f32585..b09a6ca 100644
 +    const VkSurfaceTransformFlagsKHR quarter = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR
 +        | VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270_BIT_KHR;
 +    if (pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && (caps.currentTransform & quarter)) {
-+        const u32 t = ext.width; ext.width = ext.height; ext.height = t;
++        /* Not pre-rotating: the images must have the window's own shape. Phones disagree on
++         * which way round currentExtent is reported here (a Galaxy Z Fold8 gives it already in
++         * the window's orientation), so take the window's drawable size instead. */
++        int w = 0, hh = 0;
++        vk_window_drawable_size(&w, &hh);
++        if (w > 0 && hh > 0) { ext.width = (u32)w; ext.height = (u32)hh; }
 +        const u32 mw = caps.maxImageExtent.width > caps.maxImageExtent.height ? caps.maxImageExtent.width : caps.maxImageExtent.height;
 +        if (ext.width > mw) ext.width = mw;
 +        if (ext.height > mw) ext.height = mw;
@@ -259,7 +366,7 @@ index 6f32585..b09a6ca 100644
      u32 count = caps.minImageCount + 1;
      if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
  
-@@ -2052,7 +2112,7 @@ static int vk_create_swapchain(void)
+@@ -2052,7 +2194,7 @@ static int vk_create_swapchain(void)
          .imageExtent = ext, .imageArrayLayers = 1,
          .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
@@ -268,7 +375,7 @@ index 6f32585..b09a6ca 100644
          .presentMode = VK_PRESENT_MODE_FIFO_KHR,   /* the one mode every driver has */
          .clipped = VK_TRUE, .oldSwapchain = old,
      };
-@@ -2078,6 +2138,12 @@ static int vk_create_swapchain(void)
+@@ -2078,6 +2220,12 @@ static int vk_create_swapchain(void)
          VK_CHECK(pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sc_done[i]), "vkCreateSemaphore");
  
      s_vk.sc_extent = ext;
@@ -281,7 +388,7 @@ index 6f32585..b09a6ca 100644
      s_vk.sc_count = n;
      VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
      return 0;
-@@ -2099,6 +2165,18 @@ static int vk_window_hidden(void)
+@@ -2099,6 +2247,23 @@ static int vk_window_hidden(void)
      return w <= 0 || h <= 0;
  }
  
@@ -290,6 +397,11 @@ index 6f32585..b09a6ca 100644
 + * rebuild when the surface's transform or size differs from the ones the swapchain was built for. */
 +static int vk_suboptimal_needs_rebuild(void)
 +{
++    /* At most four checks a second: Android says SUBOPTIMAL on every present while turned. */
++    static double s_last;
++    const double now = vk_now_seconds();
++    if (now - s_last < 0.25) return 0;
++    s_last = now;
 +    VkSurfaceCapabilitiesKHR c;
 +    if (pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_vk.phys, s_vk.surface, &c) != VK_SUCCESS) return 1;
 +    return c.currentTransform != s_vk.sc_built_transform
@@ -300,34 +412,53 @@ index 6f32585..b09a6ca 100644
  static void vk_swapchain_lost(void)
  {
      if (vk_window_hidden()) { s_vk_resized = 1; return; }   /* recreated once it is shown again */
-@@ -2216,7 +2294,7 @@ static void vk_present_window(void)
+@@ -2216,8 +2381,9 @@ static void vk_present_window(void)
      r = vk_queue_present(&pi);
      if (s_vk.fps_on && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
          metal_frame_rate_presented(&s_vk.fps, vk_now_seconds());
 -    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+-    else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
++    vk_pcache_save(0);
 +    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && vk_suboptimal_needs_rebuild())) vk_swapchain_lost();
-     else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
++    else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
  }
  
-@@ -2399,7 +2477,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
+ static double vk_now_seconds(void)
+@@ -2399,8 +2565,9 @@ static void vk_present_direct_end(VkCommandBuffer cb)
              .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
          };
          VkResult r = vk_queue_present(&pi);
 -        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+-        else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
++        vk_pcache_save(0);
 +        if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && vk_suboptimal_needs_rebuild())) vk_swapchain_lost();
-         else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
++        else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
      }
  }
-@@ -3115,7 +3193,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+ 
+@@ -3115,8 +3282,9 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
              .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
          };
          const VkResult r = vk_queue_present(&pi);
 -        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
+-        else if (r != VK_SUCCESS) VK_LOG("present thread: vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
++        vk_pcache_save(0);
 +        if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && vk_suboptimal_needs_rebuild())) vk_swapchain_lost();
-         else if (r != VK_SUCCESS) VK_LOG("present thread: vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
++        else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) VK_LOG("present thread: vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
      }
      timing->blit_ns = rsx_present_thread_now() - t1;
-@@ -4678,7 +4756,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+     return 1;
+@@ -4002,7 +4170,8 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx)
+         .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
+         .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
+         .layout = layout, .renderPass = rp, .subpass = 0 };
+-    if (pvkCreateGraphicsPipelines(s_vk.device, VK_NULL_HANDLE, 1, &gci, NULL,
++    s_pcache_dirty = 1;
++    if (pvkCreateGraphicsPipelines(s_vk.device, s_pcache, 1, &gci, NULL,
+                                    &P->variant[topo_idx]) != VK_SUCCESS) {
+         VK_LOG("engine: vkCreateGraphicsPipelines failed\n");
+         P->variant[topo_idx] = VK_NULL_HANDLE;
+@@ -4678,7 +4847,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
          ci.enabledExtensionCount   = s_vk.inst_ext_count;
          ci.ppEnabledExtensionNames = s_vk.inst_exts;
      }
@@ -349,6 +480,26 @@ index 6f32585..b09a6ca 100644
      if (ir != VK_SUCCESS && s_vk.windowed) {
          vk_window_drop("vkCreateInstance with the surface extensions failed");
          ci.enabledExtensionCount = 0;
+@@ -4736,6 +4918,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+                                .pEnabledFeatures = &want };
+     VK_CHECK(pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device), "vkCreateDevice");
+     if (vk_load_device_functions()) return -1;
++    vk_pcache_open();
+     if (s_vk.windowed && vk_load_wsi_device_functions())
+         vk_window_drop("the driver has no swapchain functions");
+     pvkGetDeviceQueue(s_vk.device, s_vk.queue_family, 0, &s_vk.queue);
+@@ -4895,6 +5078,11 @@ void rsx_vulkan_backend_shutdown(void)
+         }
+         if (s_vk.window_fence)  pvkDestroyFence(s_vk.device, s_vk.window_fence, NULL);
+         if (s_vk.present_pool)  pvkDestroyCommandPool(s_vk.device, s_vk.present_pool, NULL);
++        if (s_pcache) {
++            vk_pcache_save(1);
++            if (pvkDestroyPipelineCache) pvkDestroyPipelineCache(s_vk.device, s_pcache, NULL);
++            s_pcache = VK_NULL_HANDLE;
++        }
+         pvkDestroyDevice(s_vk.device, NULL);
+     }
+     if (s_vk.instance && pvkDestroyInstance) pvkDestroyInstance(s_vk.instance, NULL);
 diff --git a/runtime/platform/host_fiber_aarch64.S b/runtime/platform/host_fiber_aarch64.S
 index 1685d14..9a29bd2 100644
 --- a/runtime/platform/host_fiber_aarch64.S
@@ -470,7 +621,7 @@ index 341b710..770864b 100644
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..fb708f2 100644
+index 623f285..c33ee8a 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,6 +38,9 @@
@@ -483,7 +634,7 @@ index 623f285..fb708f2 100644
  #include "../platform/win32_compat.h"
  #include "ps3emu/log_first.h"
  
-@@ -984,6 +987,136 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +987,160 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -507,7 +658,7 @@ index 623f285..fb708f2 100644
 + * a job is picked up at most one nap late. SPU_IDLE_BACKOFF=0 turns it off.
 + * ===========================================================================*/
 +typedef struct {
-+    uint64_t key[8], hash[8];
++    uint64_t key[16], hist[16][4];         /* per transfer: the last four data hashes seen */
 +    uint32_t next, idle;
 +    unsigned long long run_start_us, wait_start_us;
 +    uint32_t nap_us;
@@ -582,23 +733,47 @@ index 623f285..fb708f2 100644
 +    if (s_report < 0) { const char* e = getenv("SPU_IDLE_REPORT"); s_report = (e && e[0] == '0') ? 0 : 1; }
 +    if (s_report && (++t.n_cmds & 1023) == 0) spu_idle_report(&t, spu_idle_now_us());
 +    const uint32_t c = cmd & 0xFF;
++    /* Barriers and fences carry no data: neither work nor a poll. */
++    if (c == MFC_BARRIER_CMD || c == MFC_EIEIO_CMD || c == MFC_SYNC_CMD) return;
 +    const int atomic_get = (c == MFC_GETLLAR_CMD);
-+    const uint32_t size = atomic_get ? MFC_ATOMIC_LINE : ctx->mfc_size;
-+    const int small_get = atomic_get || (mfc_is_get(c) && !mfc_is_list(c) && size > 0 && size <= 256);
-+    if (!small_get) {                     /* a write, a list or a big read: work is happening */
++    const int atomic_put = (c == MFC_PUTLLC_CMD || c == MFC_PUTLLUC_CMD || c == 0xB8 /* PUTQLLUC */);
++    const uint32_t size = (atomic_get || atomic_put) ? MFC_ATOMIC_LINE : ctx->mfc_size;
++    const int small = size > 0 && size <= 256 && !mfc_is_list(c);
++    const int is_read = atomic_get || (small && mfc_is_get(c));
++    const int is_write = atomic_put || (small && mfc_is_put(c));
++    if (!is_read && !is_write) {          /* a list or a big transfer: work is happening */
 +        if (t.idle) t.r_write++;
 +        t.idle = 0; t.wait_start_us = 0; t.nap_us = 0;
 +        return;
 +    }
-+    const uint32_t lsa = (atomic_get ? (ctx->mfc_lsa & ~(MFC_ATOMIC_LINE - 1)) : ctx->mfc_lsa) & SPU_LS_MASK;
++    const uint32_t lsa = ((atomic_get || atomic_put) ? (ctx->mfc_lsa & ~(MFC_ATOMIC_LINE - 1)) : ctx->mfc_lsa) & SPU_LS_MASK;
 +    if (lsa + size > SPU_LS_SIZE) return;
-+    const uint64_t key = ((uint64_t)ctx->mfc_eal << 32) | ((uint64_t)lsa << 4) | (atomic_get ? 1u : 0u);
++    const uint64_t key = ((uint64_t)ctx->mfc_eal << 32) | ((uint64_t)lsa << 4)
++                       | (uint64_t)(is_write ? 2u : 0u) | (uint64_t)(atomic_get ? 1u : 0u);
 +    const uint64_t h = spu_idle_hash(ctx->ls + lsa, size);
-+    int same = 0;
-+    for (int i = 0; i < 8; i++)
-+        if (t.key[i] == key) { same = (t.hash[i] == h); t.hash[i] = h; goto found; }
-+    t.key[t.next] = key; t.hash[t.next] = h; t.next = (t.next + 1) & 7;
-+found:
++    /* "Seen" = one of the last four values of this transfer. A wait loop often flips a
++     * shared word back and forth (SSX's kernel marks itself idle/busy in a counter on
++     * every pass, and reads the others' marks): those values recur. New work brings a
++     * value this transfer has not had lately. */
++    int seen = 0, slot = -1;
++    for (int i = 0; i < 16; i++)
++        if (t.key[i] == key) { slot = i; break; }
++    if (slot < 0) {
++        slot = (int)t.next; t.next = (t.next + 1) & 15;
++        t.key[slot] = key;
++        t.hist[slot][0] = h; t.hist[slot][1] = t.hist[slot][2] = t.hist[slot][3] = h ^ 0x9E3779B97F4A7C15ull;
++    } else {
++        for (int k = 0; k < 4; k++) if (t.hist[slot][k] == h) seen = 1;
++        if (t.hist[slot][0] != h) {
++            t.hist[slot][3] = t.hist[slot][2]; t.hist[slot][2] = t.hist[slot][1];
++            t.hist[slot][1] = t.hist[slot][0]; t.hist[slot][0] = h;
++        }
++    }
++    if (is_write) {                       /* writing something new is work; re-writing a recent value is not */
++        if (!seen) { if (t.idle) t.r_write++; t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; }
++        return;
++    }
++    const int same = seen;
 +    t.n_small++;
 +    if (!same) { if (t.idle) t.r_changed++; t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; return; }
 +    t.n_same++;
@@ -620,7 +795,7 @@ index 623f285..fb708f2 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +1151,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +1175,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -636,10 +811,10 @@ index 623f285..fb708f2 100644
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
 diff --git a/runtime/spu/tests/test_spu_idle_backoff.c b/runtime/spu/tests/test_spu_idle_backoff.c
 new file mode 100644
-index 0000000..d05e3e1
+index 0000000..b2bd539
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_idle_backoff.c
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,135 @@
 +/* The idle-poll back-off in spu_wrch (spu_channels.c), driven like SSX's job
 + * kernel: small GETs cycling over three queue words that never change.
 + *
@@ -710,7 +885,11 @@ index 0000000..d05e3e1
 +    /* 3. A job that reads an unchanged flag but writes results between reads is
 +     *    working, not waiting: never throttled. */
 +    t0 = host_ms();
-+    for (int i = 0; i < 2000; i++) { dma(0x40, 0x10000, 0x3EE00, 128); dma(0x20, 0x20000, 0x1000, 64); }
++    for (int i = 0; i < 2000; i++) {
++        dma(0x40, 0x10000, 0x3EE00, 128);
++        memcpy(spu.ls + 0x1000, &i, sizeof i);          /* a new result each round */
++        dma(0x20, 0x20000, 0x1000, 64);
++    }
 +    const double work_ms = host_ms() - t0;
 +    printf("read+write: %.1f ms for 2000 rounds\n", work_ms);
 +    assert(work_ms < 100);
@@ -725,6 +904,21 @@ index 0000000..d05e3e1
 +    const double compute_ms = host_ms() - t0;
 +    printf("slow reads: %.1f ms for 300 reads 30 us apart\n", compute_ms);
 +    assert(compute_ms < 300 * 0.03 + 30);
++
++    /* 5. SSX's kernel: besides polling its queues it marks itself busy/idle in a shared
++     *    counter every pass (GETLLAR, flip, PUTLLC). Values that only flip back and forth
++     *    are not work: the loop still naps. */
++    t0 = host_ms();
++    for (int i = 0; i < 1000; i++) {
++        poll_once();
++        dma(0xD0, 0x10200, 0x3E000, 128);               /* GETLLAR the counter line */
++        spu.ls[0x3E003] ^= 1;                            /* idle <-> busy */
++        dma(0xB4, 0x10200, 0x3E000, 128);               /* PUTLLC it back */
++    }
++    const double flip_ms = host_ms() - t0;
++    printf("waiting with a flipping counter: %.1f ms for 1000 passes\n", flip_ms);
++    if (off) assert(flip_ms < 100);
++    else assert(flip_ms > 100);
 +
 +    spu_mfc_release(&spu);
 +    puts(off ? "PASS: SPU_IDLE_BACKOFF=0 leaves polling at full speed"
@@ -912,6 +1106,52 @@ index 3f4ffcd..d5ca22d 100644
  
      if (addr_out != 0)
          write_be32(addr_out, addr);
+diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread.c
+index 51fd2f8..2e205ec 100644
+--- a/runtime/syscalls/sys_ppu_thread.c
++++ b/runtime/syscalls/sys_ppu_thread.c
+@@ -26,6 +26,7 @@ static PPU_TLS int     s_exit_armed = 0;
+ #include "ps3emu/ps3_tprof.h"            /* PS3_TPROF: in-process thread samples */
+ #include <string.h>
+ #include <stdio.h>
++#include <time.h>
+ #include <stdlib.h>   /* getenv (else return value truncated to int on x64) */
+ #include "ps3emu/log_first.h"
+ #include "ps3emu/thread_name.h"
+@@ -1263,6 +1264,33 @@ int64_t sys_ppu_thread_yield(ppu_context* ctx)
+           }
+       } }
+     (void)ctx;
++    /* Yield spin back-off. A thread that waits by calling yield in a tight loop held one
++     * of the PS3's two PPU hardware threads, which cost little there; here it holds a whole
++     * phone core that the game's other threads need. After 256 yields that come less than
++     * 50 us apart (nothing else done in between), nap 20 us, doubling to 200 us; a gap
++     * longer than that ends the run. PPU_YIELD_BACKOFF=0 turns it off. */
++#if !defined(_WIN32)
++    { static int on = -1;
++      if (on < 0) { const char* e = getenv("PPU_YIELD_BACKOFF"); on = (e && e[0] == '0') ? 0 : 1; }
++      if (on) {
++          static __thread unsigned long long last_us;
++          static __thread unsigned run, nap_us;
++          struct timespec now_ts;
++          clock_gettime(CLOCK_MONOTONIC, &now_ts);
++          const unsigned long long now = (unsigned long long)now_ts.tv_sec * 1000000ull + (unsigned long long)now_ts.tv_nsec / 1000u;
++          if (last_us && now - last_us < 50u + nap_us) run++;
++          else { run = 0; nap_us = 0; }
++          last_us = now;
++          if (run >= 256) {
++              nap_us = nap_us ? (nap_us * 2 > 200u ? 200u : nap_us * 2) : 20u;
++              struct timespec ts = { 0, (long)nap_us * 1000L };
++              nanosleep(&ts, NULL);
++              clock_gettime(CLOCK_MONOTONIC, &now_ts);
++              last_us = (unsigned long long)now_ts.tv_sec * 1000000ull + (unsigned long long)now_ts.tv_nsec / 1000u;
++              return CELL_OK;
++          }
++      } }
++#endif
+ #ifdef _WIN32
+     SwitchToThread();
+ #else
 diff --git a/tests/host_fiber/abi_probe.S b/tests/host_fiber/abi_probe.S
 index 4520579..7bcd000 100644
 --- a/tests/host_fiber/abi_probe.S
@@ -1038,6 +1278,117 @@ index af16afd..a48406a 100644
      return dict(entry=e_entry, phs=phs, shs=shs)
  
  
+diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
+index 6a6d9d9..3cad819 100644
+--- a/tools/ppu_lifter.py
++++ b/tools/ppu_lifter.py
+@@ -4282,9 +4282,16 @@ class PPULifter:
+         os.replace(tmp, path)
+         return True
+ 
++    def _hot_lines(self, hot_funcs, func_by_addr, sorted_addrs, addr_index) -> list[str]:
++        lines = [f"/* {len(hot_funcs)} hot functions (--hot-functions), in address order */"]
++        for func in sorted(hot_funcs, key=lambda f: f.start_addr):
++            lines += self._function_def_lines(func, func_by_addr, sorted_addrs, addr_index)
++        print(f"  {len(hot_funcs)} hot function(s) moved to their own file", flush=True)
++        return lines
++
+     def write_source_files(self, out_dir: str, base: str = "ppu_recomp",
+                            ext: str = ".cpp", max_lines: int = 600_000,
+-                           chunks: int = 0) -> list[str]:
++                           chunks: int = 0, hot: set | None = None) -> list[str]:
+         """Write the C source split across chunk files. MSVC refuses sources
+         past 16,777,215 lines (C4049/C1088), which a large game exceeds in a
+         single file; splitting also lets the build compile chunks in parallel
+@@ -4304,10 +4311,15 @@ class PPULifter:
+         table. The ranges depend only on the function list, so a relift that
+         changes one function's body rewrites one file and leaves the others
+         byte-identical (and, through write_if_changed, untouched)."""
+-        emit_funcs = self._emit_functions()
+-        func_by_addr = {f.start_addr: f for f in emit_funcs}
++        all_funcs = self._emit_functions()
++        func_by_addr = {f.start_addr: f for f in all_funcs}
+         sorted_addrs = sorted(func_by_addr.keys())
+         addr_index = {a: i for i, a in enumerate(sorted_addrs)}
++        # --hot-functions: the listed functions (the ones a profile found the game
++        # spending its time in) go to <base>_hot<ext> of their own, which a build
++        # can compile with more optimisation than the rest, and leave their chunk.
++        hot_funcs = [f for f in all_funcs if hot and f.name in hot]
++        emit_funcs = [f for f in all_funcs if not (hot and f.name in hot)] if hot_funcs else all_funcs
+ 
+         preamble = self._preamble_lines()
+         written: list[str] = []
+@@ -4351,25 +4363,34 @@ class PPULifter:
+                     print(f"  WARNING: chunk {k} has {len(preamble) + len(cur)} lines "
+                           f"(> {max_lines}); raise --chunks for MSVC", flush=True)
+                 flush(cur, name=f"{base}_{k:03d}{ext}")
++            if hot_funcs:
++                flush(self._hot_lines(hot_funcs, func_by_addr, sorted_addrs, addr_index), name=f"{base}_hot{ext}")
+             flush([], self._table_lines(), name=f"{base}_table{ext}")
+             print(f"  {changed} of {len(written)} source files changed", flush=True)
+             return written
+ 
+         cur: list[str] = []
+         cur_len = len(preamble)
+-        for i, func in enumerate(emit_funcs):
++        hot_names = {f.name for f in hot_funcs}
++        # The cuts are made over ALL functions, hot ones included, so moving a function to
++        # the hot file changes only the chunk it came from: every other chunk keeps exactly
++        # its functions and text, and a build leaves it alone.
++        for i, func in enumerate(all_funcs):
+             if i % 10000 == 0:
+-                print(f"  ... emitting {i}/{n} functions", flush=True)
++                print(f"  ... emitting {i}/{len(all_funcs)} functions", flush=True)
+             deflines = self._function_def_lines(func, func_by_addr, sorted_addrs, addr_index)
+-            if cur and cur_len + len(deflines) > max_lines:
++            if cur_len > len(preamble) and cur_len + len(deflines) > max_lines:
+                 flush(cur)
+                 cur = []
+                 cur_len = len(preamble)
+-            cur += deflines
++            if func.name not in hot_names:
++                cur += deflines
+             cur_len += len(deflines)
+ 
+         # Final chunk carries the function table.
+         flush(cur, self._table_lines())
++        if hot_funcs:
++            flush(self._hot_lines(hot_funcs, func_by_addr, sorted_addrs, addr_index), name=f"{base}_hot{ext}")
+         print(f"  {changed} of {len(written)} source files changed", flush=True)
+         return written
+ 
+@@ -5046,6 +5067,11 @@ def main() -> None:
+                              "units: GCC needs about 2 GB at -O1 for 240k lines, "
+                              "so a host short on memory wants ~150000. With "
+                              "--chunks, only the threshold for a warning.")
++    parser.add_argument("--hot-functions", default=None,
++                        help="File naming functions (func_XXXXXXXX, one per line or "
++                             "'<count> <name>' as a profile writes them) to emit into "
++                             "<source>_hot of their own, for a build to optimise more. "
++                             "Names not in the lift are ignored.")
+     parser.add_argument("--chunks", type=int, default=0,
+                         help="Split the source into this many files cut by guest "
+                              "code bytes, plus <source>_table for the function "
+@@ -5667,9 +5693,18 @@ def main() -> None:
+         print(f"Wrote {os.path.basename(src_path)}")
+     else:
+         print("Writing C source (split into chunks)...", flush=True)
++        hot = None
++        if args.hot_functions and os.path.exists(args.hot_functions):
++            hot = set()
++            with open(args.hot_functions, encoding="utf-8", errors="replace") as hf:
++                for line in hf:
++                    for word in line.split():
++                        if word.startswith("func_"):
++                            hot.add(word)
++            print(f"Hot functions: {len(hot)} named in {args.hot_functions}", flush=True)
+         paths = lifter.write_source_files(args.output, base=base,
+                                           max_lines=args.chunk_lines,
+-                                          chunks=args.chunks)
++                                          chunks=args.chunks, hot=hot)
+         print(f"{'Wrote' if hdr_new else 'Unchanged'} {header_path}")
+         print(f"Wrote {len(paths)} source chunks: "
+               f"{os.path.basename(paths[0])} .. {os.path.basename(paths[-1])}")
 diff --git a/tools/spu_program_pipeline.py b/tools/spu_program_pipeline.py
 index 69fc759..59cf0ed 100644
 --- a/tools/spu_program_pipeline.py
@@ -1135,6 +1486,89 @@ index 69fc759..59cf0ed 100644
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
          if sum(len(p.get('diagnostics', {}).get('functions', [])) for p in report['programs']
                 if p['status'] == 'registered') > 262144:
+diff --git a/tools/test_ppu_lifter_hot.py b/tools/test_ppu_lifter_hot.py
+new file mode 100644
+index 0000000..cd8822e
+--- /dev/null
++++ b/tools/test_ppu_lifter_hot.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""Self-check: --hot-functions moves the listed functions into <base>_hot.
++
++With a hot set, both chunking modes write <base>_hot.cpp holding exactly the
++listed functions (names not in the lift are ignored), every function is still
++defined exactly once across all files, and the function table still lists all
++of them. Without one, no _hot file appears.
++
++Run: python tools/test_ppu_lifter_hot.py
++"""
++import os
++import re
++import sys
++import tempfile
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from ppu_lifter import LiftedFunction, PPULifter  # noqa: E402
++
++
++def make_lifter(n=60):
++    lf = PPULifter()
++    addr = 0x10000
++    for i in range(n):
++        lf.functions.append(LiftedFunction(name=f"func_{addr:08X}", start_addr=addr, end_addr=addr + 0x40,
++                                           body_lines=[f"ctx->gpr[3] = {i};", "return;"]))
++        addr += 0x40
++    return lf
++
++
++def defs(path):
++    with open(path) as f:
++        return re.findall(r"^void (?:__attribute__\(\(weak\)\) )?(func_[0-9A-F]{8})\(ppu_context\* ctx\) \{", f.read(), re.M)
++
++
++def check(chunks):
++    lf = make_lifter()
++    names = [f.name for f in lf.functions]
++    hot = {names[3], names[17], names[59], "func_DEADBEEF"}
++    with tempfile.TemporaryDirectory() as out:
++        paths = lf.write_source_files(out, max_lines=400, chunks=chunks, hot=hot)
++        hot_path = os.path.join(out, "ppu_recomp_hot.cpp")
++        assert hot_path in paths and os.path.exists(hot_path)
++        assert sorted(defs(hot_path)) == sorted(hot - {"func_DEADBEEF"}), defs(hot_path)
++        seen = []
++        for p in paths:
++            seen += defs(p)
++        assert sorted(seen) == sorted(names), "a function is missing or defined twice"
++        table = "".join(open(p).read() for p in paths)
++        for n in names:
++            assert table.count(n) >= 2, n          # defined, and listed in the table
++    with tempfile.TemporaryDirectory() as out:
++        paths = make_lifter().write_source_files(out, max_lines=400, chunks=chunks)
++        assert not any(p.endswith("_hot.cpp") for p in paths)
++    print(f"ok   chunks={chunks}: hot file holds exactly the listed functions, each defined once")
++
++
++def check_stable_cuts():
++    """Line mode: adding a hot list changes only the chunks that held a hot function."""
++    names = [f.name for f in make_lifter().functions]
++    hot = {names[5], names[40]}
++    lines = len(make_lifter()._preamble_lines()) + 60     # about 12 functions per chunk
++    with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
++        pa = make_lifter().write_source_files(a, max_lines=lines)
++        pb = make_lifter().write_source_files(b, max_lines=lines, hot=hot)
++        base = {os.path.basename(p): open(p).read() for p in pa}
++        changed = [os.path.basename(p) for p in pb
++                   if not p.endswith("_hot.cpp") and base.get(os.path.basename(p)) != open(p).read()]
++        holders = [f for f, text in base.items() if any(f"void {h}(" in text for h in hot)]
++        assert len(base) > 3, "the test wants several chunks"
++        assert sorted(changed) == sorted(holders), (changed, holders)
++    print(f"ok   line mode: only the {len(holders)} chunk(s) that held hot functions changed")
++
++
++check(0)
++check(4)
++check_stable_cuts()
++print("PASS")
 diff --git a/tools/test_spu_idle_backoff.py b/tools/test_spu_idle_backoff.py
 new file mode 100644
 index 0000000..7c257fa

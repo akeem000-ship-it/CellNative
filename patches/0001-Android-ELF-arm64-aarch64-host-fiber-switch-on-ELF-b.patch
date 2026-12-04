@@ -621,7 +621,7 @@ index 341b710..770864b 100644
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..c33ee8a 100644
+index 623f285..d91aee1 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,6 +38,9 @@
@@ -634,7 +634,7 @@ index 623f285..c33ee8a 100644
  #include "../platform/win32_compat.h"
  #include "ps3emu/log_first.h"
  
-@@ -984,6 +987,160 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +987,164 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -748,8 +748,11 @@ index 623f285..c33ee8a 100644
 +    }
 +    const uint32_t lsa = ((atomic_get || atomic_put) ? (ctx->mfc_lsa & ~(MFC_ATOMIC_LINE - 1)) : ctx->mfc_lsa) & SPU_LS_MASK;
 +    if (lsa + size > SPU_LS_SIZE) return;
++    /* GETLLAR and PUTLLC/PUTLLUC of one line share a key: reading back what this SPU itself
++     * just wrote there is not news. Plain small GETs and PUTs keep separate keys. */
++    const int atomic = atomic_get || atomic_put;
 +    const uint64_t key = ((uint64_t)ctx->mfc_eal << 32) | ((uint64_t)lsa << 4)
-+                       | (uint64_t)(is_write ? 2u : 0u) | (uint64_t)(atomic_get ? 1u : 0u);
++                       | (uint64_t)(atomic ? 1u : (is_write ? 2u : 0u));
 +    const uint64_t h = spu_idle_hash(ctx->ls + lsa, size);
 +    /* "Seen" = one of the last four values of this transfer. A wait loop often flips a
 +     * shared word back and forth (SSX's kernel marks itself idle/busy in a counter on
@@ -769,10 +772,11 @@ index 623f285..c33ee8a 100644
 +            t.hist[slot][1] = t.hist[slot][0]; t.hist[slot][0] = h;
 +        }
 +    }
-+    if (is_write) {                       /* writing something new is work; re-writing a recent value is not */
-+        if (!seen) { if (t.idle) t.r_write++; t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; }
-+        return;
-+    }
++    /* A small write never ends a wait: what an SPU writes is not news to it. SSX's six job
++     * kernels each bump a shared idle/busy counter on every pass, so the line takes more
++     * values than any short history holds -- counting those writes as work kept every
++     * waiting kernel spinning. Work shows up as new data read, or a big transfer. */
++    if (is_write) { (void)seen; return; }
 +    const int same = seen;
 +    t.n_small++;
 +    if (!same) { if (t.idle) t.r_changed++; t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; return; }
@@ -795,7 +799,7 @@ index 623f285..c33ee8a 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +1175,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +1179,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -811,7 +815,7 @@ index 623f285..c33ee8a 100644
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
 diff --git a/runtime/spu/tests/test_spu_idle_backoff.c b/runtime/spu/tests/test_spu_idle_backoff.c
 new file mode 100644
-index 0000000..b2bd539
+index 0000000..cd8f6a3
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_idle_backoff.c
 @@ -0,0 +1,135 @@
@@ -882,13 +886,13 @@ index 0000000..b2bd539
 +    printf("changing data: %.2f ms for 60 polls\n", busy_ms);
 +    assert(busy_ms < 20);
 +
-+    /* 3. A job that reads an unchanged flag but writes results between reads is
-+     *    working, not waiting: never throttled. */
++    /* 3. A job that reads an unchanged flag but moves real data between reads (a big
++     *    output PUT) is working, not waiting: never throttled. */
 +    t0 = host_ms();
 +    for (int i = 0; i < 2000; i++) {
 +        dma(0x40, 0x10000, 0x3EE00, 128);
 +        memcpy(spu.ls + 0x1000, &i, sizeof i);          /* a new result each round */
-+        dma(0x20, 0x20000, 0x1000, 64);
++        dma(0x20, 0x20000, 0x1000, 1024);
 +    }
 +    const double work_ms = host_ms() - t0;
 +    printf("read+write: %.1f ms for 2000 rounds\n", work_ms);
@@ -912,7 +916,7 @@ index 0000000..b2bd539
 +    for (int i = 0; i < 1000; i++) {
 +        poll_once();
 +        dma(0xD0, 0x10200, 0x3E000, 128);               /* GETLLAR the counter line */
-+        spu.ls[0x3E003] ^= 1;                            /* idle <-> busy */
++        spu.ls[0x3E003] = (uint8_t)(i % 7);             /* six kernels bump it: many values */
 +        dma(0xB4, 0x10200, 0x3E000, 128);               /* PUTLLC it back */
 +    }
 +    const double flip_ms = host_ms() - t0;

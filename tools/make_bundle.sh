@@ -72,5 +72,5 @@ rm -rf "$OUT/glslang-android/bin" "$OUT/glslang-android/share"
 "$STRIP" -g "$OUT"/glslang-android/lib/*.a
 cp glslang/LICENSE.txt "$OUT/glslang-android/LICENSE-glslang.txt"
 
-echo "ps3recomp-${PS3RECOMP_COMMIT:0:7}+android14;sdl-2.32;glslang-$GLSLANG_TAG;$(date +%Y%m%d)" > "$OUT/BUNDLE_ID"
+echo "ps3recomp-${PS3RECOMP_COMMIT:0:7}+android15;sdl-2.32;glslang-$GLSLANG_TAG;$(date +%Y%m%d)" > "$OUT/BUNDLE_ID"
 echo "Done: $OUT"

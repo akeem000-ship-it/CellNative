@@ -422,8 +422,11 @@ static void* cpu_report_thread(void*)
 #include <atomic>
 #include <unordered_map>
 
-enum { PROF_RING = 1 << 17 };
-static uintptr_t s_prof_pc[PROF_RING];
+enum { PROF_RING = 1 << 17, PROF_DEPTH = 6 };
+/* Per sample: the pc, then the callers -- the link register (a leaf function has not saved
+ * it yet) and the frame-pointer chain -- so time inside libc, the linker or an unnamed static
+ * function can be credited to the first named function that called it. */
+static uintptr_t s_prof_pc[PROF_RING][PROF_DEPTH];
 static int s_prof_tid[PROF_RING];
 static std::atomic<uint32_t> s_prof_w{0};
 
@@ -431,15 +434,32 @@ static void prof_signal(int, siginfo_t*, void* ucv)
 {
     const int saved = errno;
     const ucontext_t* uc = (const ucontext_t*)ucv;
+    uintptr_t st[PROF_DEPTH] = { 0 };
 #if defined(__aarch64__)
-    const uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+    st[0] = (uintptr_t)uc->uc_mcontext.pc;
+    st[1] = (uintptr_t)uc->uc_mcontext.regs[30];
+    uintptr_t fp = (uintptr_t)uc->uc_mcontext.regs[29];
+    const uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
 #elif defined(__x86_64__)
-    const uintptr_t pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    st[0] = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    uintptr_t fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+    const uintptr_t sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+    st[1] = sp ? *(const uintptr_t*)sp : 0;     /* a frameless leaf's return address (best effort) */
 #else
-    const uintptr_t pc = 0;
+    uintptr_t fp = 0;
+    const uintptr_t sp = 0;
 #endif
+    /* Walk saved frames only while they look like this thread's stack: above sp, aligned,
+     * within 1 MB, each one higher than the last. */
+    for (int d = 2; d < PROF_DEPTH && fp; d++) {
+        if ((fp & 7) || fp < sp || fp - sp > (1u << 20)) break;
+        const uintptr_t next = ((const uintptr_t*)fp)[0];
+        st[d] = ((const uintptr_t*)fp)[1];
+        if (next <= fp) break;
+        fp = next;
+    }
     const uint32_t i = s_prof_w.fetch_add(1, std::memory_order_relaxed) & (PROF_RING - 1);
-    s_prof_pc[i] = pc;
+    for (int d = 0; d < PROF_DEPTH; d++) s_prof_pc[i][d] = st[d];
     s_prof_tid[i] = (int)syscall(SYS_gettid);
     errno = saved;
 }
@@ -513,15 +533,15 @@ static void* prof_thread(void*)
         uint32_t n = w - r;
         if (n > PROF_RING) { r = w - PROF_RING; n = PROF_RING; }
         std::unordered_map<int, unsigned> counts;                   /* symbol -> samples (interval) */
+        std::unordered_map<int, unsigned> credited;                 /* first named caller -> samples */
+        std::unordered_map<int, std::unordered_map<int, unsigned>> credit_thread;
         std::unordered_map<std::string, unsigned> kinds;
         std::unordered_map<int, std::unordered_map<int, unsigned>> by_thread;
-        for (uint32_t k = 0; k < n; k++, r++) {
-            const uint32_t i = r & (PROF_RING - 1);
-            const uintptr_t pc = s_prof_pc[i];
+        auto symbol_of = [&](uintptr_t pc) -> int {
             int si;
             auto it = pc_sym.find(pc);
-            if (it != pc_sym.end()) si = it->second;
-            else {
+            if (it != pc_sym.end()) return it->second;
+            {
                 Dl_info info;
                 std::string name, kind;
                 if (pc && dladdr((void*)pc, &info) && info.dli_sname) {
@@ -543,9 +563,27 @@ static void* prof_thread(void*)
                 } else si = si_it->second;
                 if (pc_sym.size() < 2000000) pc_sym[pc] = si;
             }
+            return si;
+        };
+        for (uint32_t k = 0; k < n; k++, r++) {
+            const uint32_t i = r & (PROF_RING - 1);
+            const int si = symbol_of(s_prof_pc[i][0]);
             counts[si]++;
             kinds[syms[si].kind]++;
             by_thread[si][s_prof_tid[i]]++;
+            /* Credit: the first frame whose function has a name and is not libc, the linker,
+             * the GPU driver or other system code. */
+            int ci = -1;
+            for (int d = 0; d < PROF_DEPTH && ci < 0; d++) {
+                if (!s_prof_pc[i][d]) continue;
+                const int fi = d == 0 ? si : symbol_of(s_prof_pc[i][d]);
+                const ProfSym& f = syms[fi];
+                if (f.name[0] != '[' && (f.kind == "runtime" || f.kind == "game PPU code" || f.kind == "game SPU code"))
+                    ci = fi;
+            }
+            if (ci < 0) ci = si;
+            credited[ci]++;
+            credit_thread[ci][s_prof_tid[i]]++;
         }
         if (!n) continue;
         session += n;
@@ -578,6 +616,23 @@ static void* prof_thread(void*)
         }
         printf("[prof] %u samples in 10 s: %s\n", n, kline.c_str());
         printf("[prof] busiest: %s\n", line.c_str());
+        {   /* the same, with time in libc / the linker / unnamed code credited to its caller */
+            std::vector<std::pair<unsigned, int>> cord;
+            for (auto& kv : credited) cord.push_back({ kv.second, kv.first });
+            std::sort(cord.begin(), cord.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string cl;
+            for (size_t k = 0; k < cord.size() && k < 12; k++) {
+                const int ci = cord[k].second;
+                int best_tid = 0; unsigned best = 0;
+                for (auto& t : credit_thread[ci]) if (t.second > best) { best = t.second; best_tid = t.first; }
+                auto tn = tnames.find(best_tid);
+                if (tn == tnames.end()) tn = tnames.emplace(best_tid, prof_thread_name(best_tid)).first;
+                snprintf(item, sizeof item, "%s%.1f%% %s [%s]", k ? " | " : "", 100.0 * cord[k].first / n,
+                         syms[ci].name.c_str(), tn->second.c_str());
+                cl += item;
+            }
+            printf("[prof] including what they call: %s\n", cl.c_str());
+        }
         fflush(stdout);
         if (file && *file) {
             std::vector<std::pair<unsigned long long, std::string>> all;

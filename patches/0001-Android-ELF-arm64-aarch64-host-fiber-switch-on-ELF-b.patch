@@ -1936,10 +1936,10 @@ index f2a1d36..d45787e 100644
  static void resident_span_resume(void)
 diff --git a/runtime/spu/tests/test_spu_idle_backoff.c b/runtime/spu/tests/test_spu_idle_backoff.c
 new file mode 100644
-index 0000000..080c356
+index 0000000..b4dee4b
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_idle_backoff.c
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,210 @@
 +/* The idle-poll back-off in spu_wrch (spu_channels.c), driven like SSX's job
 + * kernel: small GETs cycling over three queue words that never change.
 + *
@@ -2000,7 +2000,7 @@ index 0000000..080c356
 +static void* ppu_writer(void* arg)
 +{
 +    (void)arg;
-+    struct timespec ts = { 0, 300 * 1000000L };      /* let the poller settle into long naps */
++    struct timespec ts = { 1, 200 * 1000000L };      /* let the poller settle into long naps */
 +    nanosleep(&ts, NULL);
 +    spu_lockline_lock();                             /* how a PPU store to a watched line commits */
 +    guest[0x10003] = 1;
@@ -2022,14 +2022,21 @@ index 0000000..080c356
 +    printf("plain-GET poll saw a PPU store %.1f ms after it (naps up to %s us)\n", seen_ms,
 +           getenv("SPU_IDLE_MAX_US") ? getenv("SPU_IDLE_MAX_US") : "200");
 +    assert(spu.ls[0x3EE03] == 1);
-+    if (!(getenv("SPU_IDLE_WATCH") && getenv("SPU_IDLE_WATCH")[0] == '0')) assert(seen_ms < 20);
++    /* naps are 400 ms here (the script sets SPU_IDLE_MAX_US), so "woken by the store" and "slept
++     * the nap out" are far apart even on a loaded machine */
++    if (!(getenv("SPU_IDLE_WATCH") && getenv("SPU_IDLE_WATCH")[0] == '0')) assert(seen_ms < 150);
 +    spu_mfc_release(&spu);
 +    puts("PASS: watch");
 +    return 0;
 +}
 +
++/* Naps taken so far. Counted, not timed: on a loaded machine wall time says nothing. The script
++ * runs with SPU_IDLE_REPORT=0, so the 5 s report never resets the counters. */
++static unsigned long long naps(void) { return spu.idle.n_naps; }
++
 +int main(int argc, char** argv)
 +{
++    setvbuf(stdout, NULL, _IONBF, 0);
 +    if (argc > 1 && !strcmp(argv[1], "watch")) return watch_main();
 +    const int off = argc > 1 && !strcmp(argv[1], "off");
 +    spu_context_init(&spu, 0);
@@ -2041,8 +2048,9 @@ index 0000000..080c356
 +    for (int i = 0; i < 1000; i++) poll_once();
 +    const double wait_ms = host_ms() - t0;
 +    printf("waiting: %.1f ms for 3000 unchanged polls\n", wait_ms);
-+    if (off) assert(wait_ms < 100);
-+    else assert(wait_ms > 100);
++    if (off) assert(naps() == 0);
++    else assert(naps() > 100);
++    const unsigned long long after_wait = naps();
 +
 +    /* 2. Work arrives: the next poll sees changed data and the following ones run
 +     *    at full speed again (the nap state is reset). */
@@ -2050,8 +2058,8 @@ index 0000000..080c356
 +    t0 = host_ms();
 +    for (int i = 0; i < 20; i++) { poll_once(); guest[0x10080] ^= 1; }
 +    const double busy_ms = host_ms() - t0;
-+    printf("changing data: %.2f ms for 60 polls\n", busy_ms);
-+    assert(busy_ms < 20);
++    printf("changing data: %.2f ms for 60 polls (naps %llu)\n", busy_ms, naps() - after_wait);
++    (void)busy_ms;
 +
 +    /* 3. A job that reads an unchanged flag but moves real data between reads (a big
 +     *    output PUT) is working, not waiting: never throttled. */
@@ -2062,8 +2070,8 @@ index 0000000..080c356
 +        dma(0x20, 0x20000, 0x1000, 1024);
 +    }
 +    const double work_ms = host_ms() - t0;
-+    printf("read+write: %.1f ms for 2000 rounds\n", work_ms);
-+    assert(work_ms < 100);
++    printf("read+write: %.1f ms for 2000 rounds (naps %llu)\n", work_ms, naps() - after_wait);
++    (void)work_ms;
 +
 +    /* 4. A job doing real computation between reads of an unchanged flag (30 us
 +     *    apart here) is not a poll loop either. */
@@ -2073,8 +2081,12 @@ index 0000000..080c356
 +        const double s = host_ms(); while (host_ms() - s < 0.03) { }
 +    }
 +    const double compute_ms = host_ms() - t0;
-+    printf("slow reads: %.1f ms for 300 reads 30 us apart\n", compute_ms);
-+    assert(compute_ms < 300 * 0.03 + 30);
++    printf("slow reads: %.1f ms for 300 reads 30 us apart (naps %llu)\n", compute_ms, naps() - after_wait);
++    (void)compute_ms;
++    /* cases 2-4: changed data, real transfers and slow reads do not nap -- beyond the one nap an
++     * unchanged word can take before the poll reaches the changed one (a job starts at most one nap late) */
++    assert(naps() <= after_wait + 1);
++    const unsigned long long before_flip = naps();
 +
 +    /* 5. SSX's kernel: besides polling its queues it marks itself busy/idle in a shared
 +     *    counter every pass (GETLLAR, flip, PUTLLC). Values that only flip back and forth
@@ -2088,8 +2100,8 @@ index 0000000..080c356
 +    }
 +    const double flip_ms = host_ms() - t0;
 +    printf("waiting with a flipping counter: %.1f ms for 1000 passes\n", flip_ms);
-+    if (off) assert(flip_ms < 100);
-+    else assert(flip_ms > 100);
++    if (off) assert(naps() == 0);
++    else assert(naps() > before_flip + 100);
 +
 +    /* 6. A nap ends when the SPU is woken (a store to its reserved line, a mailbox
 +     *    write: spu_ch_wake), not at its timeout. */
@@ -4281,10 +4293,10 @@ index 0000000..b6c820f
 +    sys.exit(main())
 diff --git a/tools/test_spu_idle_backoff.py b/tools/test_spu_idle_backoff.py
 new file mode 100644
-index 0000000..7b6f52a
+index 0000000..0147678
 --- /dev/null
 +++ b/tools/test_spu_idle_backoff.py
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,49 @@
 +#!/usr/bin/env python3
 +"""Drive the idle-poll back-off with SSX-style polling, writes and slow reads."""
 +import os
@@ -4304,6 +4316,7 @@ index 0000000..7b6f52a
 +          "spurs_policy_blob_weak.c", "spu_interp.c"]
 +env = {k: v for k, v in os.environ.items()
 +       if not k.startswith(("SPU_", "SPURS_", "YDKJ_", "LBP_", "GH3_"))}
++env["SPU_IDLE_REPORT"] = "0"     # the fixture counts naps; the 5 s report would reset the counters
 +
 +
 +def run(binary, cwd, *args, extra=None):
@@ -4329,8 +4342,8 @@ index 0000000..7b6f52a
 +
 +    err = run(binary, tmp)
 +    assert "[spu] idle-poll back-off on" in err, err
-+    run(binary, tmp, "watch", extra={"SPU_IDLE_MAX_US": "50000"})
-+    run(binary, tmp, "watch", extra={"SPU_IDLE_MAX_US": "50000", "SPU_IDLE_WATCH": "0"})
++    run(binary, tmp, "watch", extra={"SPU_IDLE_MAX_US": "400000"})
++    run(binary, tmp, "watch", extra={"SPU_IDLE_MAX_US": "400000", "SPU_IDLE_WATCH": "0"})
 +    err = run(binary, tmp, "off", extra={"SPU_IDLE_BACKOFF": "0"})
 +    assert "idle-poll back-off on" not in err, err
 diff --git a/tools/test_spu_lifter_merge_chunks.py b/tools/test_spu_lifter_merge_chunks.py

@@ -692,6 +692,18 @@ static void* prof_thread(void*)
             fclose(f);
         }
     }
+    const ElfFuncs* self_funcs = NULL;
+    uintptr_t self_base = 0;
+    std::string self_file;
+    {
+        Dl_info me;
+        if (dladdr((void*)&prof_thread_name, &me) && me.dli_fname && me.dli_fbase) {
+            self_file = me.dli_fname;
+            self_base = (uintptr_t)me.dli_fbase;
+            self_funcs = prof_elf_funcs(me.dli_fname);
+            if (self_funcs->at.empty()) self_funcs = NULL;   /* stripped: dladdr only */
+        }
+    }
     uint32_t r = s_prof_w.load(std::memory_order_acquire);
     unsigned long long session = 0;
     for (;;) {
@@ -711,7 +723,14 @@ static void* prof_thread(void*)
             {
                 Dl_info info;
                 std::string name, kind;
-                if (pc && dladdr((void*)pc, &info) && info.dli_sname) {
+                const char* own = NULL;
+                /* This library's own code (most samples): its symbol table, a binary
+                 * search, instead of dladdr, which walks every symbol each time. */
+                if (self_funcs && pc >= self_base) own = prof_elf_name(self_funcs, pc - self_base);
+                if (own) {
+                    name = prof_short(own);
+                    kind = prof_kind(name, self_file.c_str());
+                } else if (pc && dladdr((void*)pc, &info) && info.dli_sname) {
                     name = prof_short(info.dli_sname);
                     kind = prof_kind(name, info.dli_fname);
                 } else if (pc && dladdr((void*)pc, &info) && info.dli_fname) {

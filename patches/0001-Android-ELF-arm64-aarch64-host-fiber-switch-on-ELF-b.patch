@@ -166,7 +166,7 @@ index ca65aa3..2fb524e 100644
      printf("test_pad_keyboard: ok\n");
      return 0;
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index 6f32585..f94ed0a 100644
+index 6f32585..b09a6ca 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
 @@ -76,6 +76,7 @@
@@ -177,7 +177,16 @@ index 6f32585..f94ed0a 100644
  #include <stdlib.h>
  #include <string.h>
  
-@@ -614,8 +615,48 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
+@@ -254,6 +255,8 @@ typedef struct vk_state {
+     VkSurfaceKHR     surface;
+     VkSwapchainKHR   swapchain;
+     VkExtent2D       sc_extent;
++    VkSurfaceTransformFlagBitsKHR sc_built_transform;   /* the surface's currentTransform when built */
++    VkExtent2D       sc_built_caps_extent;              /* and its currentExtent then             */
+     u32              sc_count;
+     VkImage          sc_images[8];
+     VkSemaphore      sc_done[8];      /* per image: the present waits on it */
+@@ -614,8 +617,48 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
      return r;
  }
  
@@ -226,7 +235,99 @@ index 6f32585..f94ed0a 100644
      pthread_mutex_lock(&s_vk.queue_mu);
      const VkResult r = pvkQueuePresentKHR(s_vk.queue, pi);
      pthread_mutex_unlock(&s_vk.queue_mu);
-@@ -4678,7 +4719,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+@@ -2033,6 +2076,23 @@ static int vk_create_swapchain(void)
+     }
+     if (!ext.width || !ext.height) return 1;   /* minimized: no drawable area, try again once it is shown */
+ 
++    /* Rotation. With the phone turned away from the screen's natural orientation, Android
++     * reports currentTransform ROTATE_90/270 and currentExtent in the NATURAL orientation.
++     * Passing that transform back as preTransform promises an image already rotated for the
++     * display -- which this backend never draws, so the game came out sideways. Ask for
++     * IDENTITY instead and let the compositor rotate, with the extent in the window's own
++     * orientation (width and height swapped back). */
++    VkSurfaceTransformFlagBitsKHR pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++    if (!(caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)) pre = caps.currentTransform;
++    const VkSurfaceTransformFlagsKHR quarter = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR
++        | VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270_BIT_KHR;
++    if (pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && (caps.currentTransform & quarter)) {
++        const u32 t = ext.width; ext.width = ext.height; ext.height = t;
++        const u32 mw = caps.maxImageExtent.width > caps.maxImageExtent.height ? caps.maxImageExtent.width : caps.maxImageExtent.height;
++        if (ext.width > mw) ext.width = mw;
++        if (ext.height > mw) ext.height = mw;
++    }
++
+     u32 count = caps.minImageCount + 1;
+     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
+ 
+@@ -2052,7 +2112,7 @@ static int vk_create_swapchain(void)
+         .imageExtent = ext, .imageArrayLayers = 1,
+         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+-        .preTransform = caps.currentTransform, .compositeAlpha = alpha,
++        .preTransform = pre, .compositeAlpha = alpha,
+         .presentMode = VK_PRESENT_MODE_FIFO_KHR,   /* the one mode every driver has */
+         .clipped = VK_TRUE, .oldSwapchain = old,
+     };
+@@ -2078,6 +2138,12 @@ static int vk_create_swapchain(void)
+         VK_CHECK(pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sc_done[i]), "vkCreateSemaphore");
+ 
+     s_vk.sc_extent = ext;
++    s_vk.sc_built_transform = caps.currentTransform;
++    s_vk.sc_built_caps_extent = caps.currentExtent;
++    { static VkSurfaceTransformFlagBitsKHR said = (VkSurfaceTransformFlagBitsKHR)0;
++      if (said != caps.currentTransform) { said = caps.currentTransform;
++          VK_LOG("swapchain %ux%u, screen transform 0x%X, compositor rotates: %s\n", ext.width, ext.height,
++                 (unsigned)caps.currentTransform, pre != caps.currentTransform ? "yes" : "no"); } }
+     s_vk.sc_count = n;
+     VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
+     return 0;
+@@ -2099,6 +2165,18 @@ static int vk_window_hidden(void)
+     return w <= 0 || h <= 0;
+ }
+ 
++/* A present returned SUBOPTIMAL. With IDENTITY preTransform on a turned phone Android says so
++ * on every present (the image is rotated by the compositor, which is what we chose), so only
++ * rebuild when the surface's transform or size differs from the ones the swapchain was built for. */
++static int vk_suboptimal_needs_rebuild(void)
++{
++    VkSurfaceCapabilitiesKHR c;
++    if (pvkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_vk.phys, s_vk.surface, &c) != VK_SUCCESS) return 1;
++    return c.currentTransform != s_vk.sc_built_transform
++        || c.currentExtent.width != s_vk.sc_built_caps_extent.width
++        || c.currentExtent.height != s_vk.sc_built_caps_extent.height;
++}
++
+ static void vk_swapchain_lost(void)
+ {
+     if (vk_window_hidden()) { s_vk_resized = 1; return; }   /* recreated once it is shown again */
+@@ -2216,7 +2294,7 @@ static void vk_present_window(void)
+     r = vk_queue_present(&pi);
+     if (s_vk.fps_on && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
+         metal_frame_rate_presented(&s_vk.fps, vk_now_seconds());
+-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
++    if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && vk_suboptimal_needs_rebuild())) vk_swapchain_lost();
+     else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+ }
+ 
+@@ -2399,7 +2477,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
+             .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
+         };
+         VkResult r = vk_queue_present(&pi);
+-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
++        if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && vk_suboptimal_needs_rebuild())) vk_swapchain_lost();
+         else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+     }
+ }
+@@ -3115,7 +3193,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+             .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
+         };
+         const VkResult r = vk_queue_present(&pi);
+-        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) vk_swapchain_lost();
++        if (r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && vk_suboptimal_needs_rebuild())) vk_swapchain_lost();
+         else if (r != VK_SUCCESS) VK_LOG("present thread: vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+     }
+     timing->blit_ns = rsx_present_thread_now() - t1;
+@@ -4678,7 +4756,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
          ci.enabledExtensionCount   = s_vk.inst_ext_count;
          ci.ppEnabledExtensionNames = s_vk.inst_exts;
      }

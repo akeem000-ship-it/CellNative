@@ -28,6 +28,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unwind.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -447,6 +448,8 @@ static void* cpu_report_thread(void* arg)
 {
     prctl(PR_SET_NAME, "cn cpu report", 0, 0, 0);
     const bool show = arg != NULL;          /* print [cpu] lines; off still feeds ADPF */
+    const char* pe = getenv("CELLNATIVE_PRIO");
+    const bool prio = !(pe && pe[0] == '0');
     std::vector<int32_t> adpf_tids;
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
@@ -484,9 +487,17 @@ static void* cpu_report_thread(void* arg)
             const unsigned long long ticks = ut + st;
             now[tid] = ticks;
             auto it = last.find(tid);
-            if (it == last.end()) continue;
-            const double pct = 100.0 * (double)(ticks - it->second) / hz / secs;
+            const double pct = it == last.end() ? 0.0 : 100.0 * (double)(ticks - it->second) / hz / secs;
             total += pct;
+            /* Priorities, once per thread: the game's own threads (PPU, SPU) a little above
+             * normal, this app's helpers (report, profiler, log) below, so a helper never takes
+             * a core from the frame. CELLNATIVE_PRIO=0 leaves every thread as it is. */
+            if (prio && it == last.end()) {
+                const bool game = name.compare(0, 4, "ppu ") == 0 || name.compare(0, 3, "spu") == 0;
+                const bool own = name.compare(0, 3, "cn ") == 0;
+                if (game || own) setpriority(PRIO_PROCESS, (id_t)tid, game ? -4 : 10);
+            }
+            if (it == last.end()) continue;
             if (pct >= 3.0) rows.push_back({ pct, name });
             if (pct >= 10.0 && name.compare(0, 3, "cn ") != 0) busy.push_back({ pct, tid });
         }

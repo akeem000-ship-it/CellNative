@@ -33,6 +33,8 @@
         android:isGame="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
+        <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
+
         <activity
             android:name="org.cellnative.player.LibraryActivity"
             android:exported="true"

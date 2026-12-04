@@ -30,7 +30,12 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | getenv cache | The runtime reads its debug switches with getenv on hot paths; answers are cached until the environment changes. | `CELLNATIVE_ENV_CACHE=0` |
 | Shader and pipeline caches | Translated shaders and Vulkan pipelines are kept between runs (`.cellnative_shadercache` in the game's save folder). | delete the folder to rebuild |
 | CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
+| Thread priorities | The game's PPU and SPU threads run slightly above normal priority and the app's helper threads (report, profiler) below. | `CELLNATIVE_PRIO=0` |
+| Display rate hint | With the refresh rate on Automatic, the display is told the frame cap (for example 30), so it picks a refresh rate the cap divides evenly. | set a refresh rate in the game's settings |
 | Frame pacing | With a frame-rate cap set, each frame asks the display for a time on an even grid (VK_GOOGLE_display_timing), so 30 fps comes out evenly spaced instead of only averaging 30. | `PS3RECOMP_VK_PACING=0` |
+
+The app also declares Android Game Mode support (performance mode; no system downscaling or frame-rate
+override). Packs are built for ARMv8.2 processors (2018 and later); the app refuses to start one on an older chip.
 
 Built in (no switch): lifted code keeps its pending branch target and the SPU's hot per-thread state in the
 thread's context rather than in thread-local storage (in an Android app library every thread-local access is a

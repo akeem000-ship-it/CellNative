@@ -76,6 +76,18 @@ final class Actions {
         return g.sourcePresent() && (hasAccess() || !g.needsSource());
     }
 
+    /** Whether /proc/cpuinfo lists a processor feature ("atomics"); true when it cannot be read. */
+    static boolean cpuHas(String feature) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            String line;
+            while ((line = r.readLine()) != null)
+                if (line.startsWith("Features"))
+                    return (" " + line.substring(line.indexOf(':') + 1) + " ").contains(" " + feature + " ");
+        } catch (Exception ignored) {
+        }
+        return true;
+    }
+
     static void play(Activity a, Library.Game g) {
         if (!canPlay(g)) {
             if (g.needsSource() && !hasAccess()) { requestAccess(a); return; }
@@ -104,6 +116,12 @@ final class Actions {
                 UI.post(() -> play(a, fixed));
                 return null;
             }, null);
+            return;
+        }
+        // Packs made by CellNative 0.6.27+ use processor instructions from 2018 on (ARMv8.1 atomics).
+        // Starting one on an older chip would just crash: say so instead.
+        if ("armv8.2".equals(Library.packInfo(a, g.id).optString("cpu")) && !cpuHas("atomics")) {
+            toast(a, "This phone's processor is too old for this pack (it needs ARMv8.2).");
             return;
         }
         g.lastPlayed = System.currentTimeMillis();

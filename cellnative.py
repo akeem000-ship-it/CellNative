@@ -1227,6 +1227,10 @@ def _build_where(stamp_path):
         return None
 
 
+# The game library is built for ARMv8.2 (every phone chip since 2018: Cortex-A55/A75 and later).
+# The default, ARMv8.0, makes each atomic operation (locks, counters, reservations) a call to a
+# helper that checks the chip at run time; v8.2 uses the single instruction in line.
+CPU_FLAGS = "-march=armv8.2-a"
 PGO_USE_FLAGS = "-Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
 
 
@@ -1251,6 +1255,7 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False,
     mode, prof = pgo
     flags = ("-fprofile-generate" if mode == "generate"
              else f'-fprofile-use="{fwd(prof)}" {PGO_USE_FLAGS}' if mode == "use" else "")
+    flags = (CPU_FLAGS + " " + flags).strip()
     link = "-fprofile-generate" if mode == "generate" else ""
     cfg += [f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_SHARED_LINKER_FLAGS={link}"]
     cfg += (["-DPORT_ENABLE_SPU=ON", "-DPORT_SPU_INPUTS=" + ";".join(fwd(s) for s in spu_inputs)]
@@ -1443,6 +1448,16 @@ def build_phone_app(tc, rep, log=None):
     res = os.path.join(work, "res", "mipmap-xxxhdpi")
     os.makedirs(res)
     make_app_icon(os.path.join(res, "ic_launcher.png"))
+    # Android Game Mode: the app supports the "performance" mode, and the system may not
+    # downscale the picture or override the frame rate behind the game's back.
+    os.makedirs(os.path.join(work, "res", "xml"))
+    with open(os.path.join(work, "res", "xml", "game_mode_config.xml"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>\n'
+                '<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"\n'
+                '    android:supportsBatteryGameMode="false"\n'
+                '    android:supportsPerformanceGameMode="true"\n'
+                '    android:allowGameDownscaling="false"\n'
+                '    android:allowGameFpsOverride="false" />\n')
     if not os.path.exists(tc.keystore):
         make_keystore(rep, tc)
     with open(os.path.join(HERE, "player", "AndroidManifest.xml.in"), encoding="utf-8") as f:
@@ -1477,6 +1492,7 @@ def make_pack(out_path, *, title, title_id, version, libmain, elf, icon, info, r
         "version": version, "source_kind": info.get("source_kind", "none") if info else "none",
         "source_name": info.get("source_name", "") if info else "",
         "elf_sha256": sha256(elf), "built": time.strftime("%Y-%m-%d %H:%M"),
+        "cpu": "armv8.2",      # see CPU_FLAGS; the app refuses to start it on an older chip
     }
     if info and info.get("disc_key"):
         meta["disc_key"] = info["disc_key"]

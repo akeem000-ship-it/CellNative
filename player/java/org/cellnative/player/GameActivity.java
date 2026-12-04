@@ -101,6 +101,7 @@ public class GameActivity extends SDLActivity {
             Library.Game g = game();
             if (g != null && !isFinishing()) Library.writeSession(GameActivity.this, g.id, sessionStart);
             updateOverlay();
+            hintFrameRate();
             ui.postDelayed(this, 1000);
         }
     };
@@ -352,6 +353,28 @@ public class GameActivity extends SDLActivity {
     @Override
     public void setOrientationBis(int w, int h, boolean resizable, String hint) {
         setRequestedOrientation(orientation());
+    }
+
+    private float hintedRate = -1f;
+
+    /** Tell the display what rate the game's picture comes at (the frame cap), so it picks a
+     *  refresh rate the cap divides evenly (30 on a 60 or 120 Hz mode) instead of one that makes
+     *  frames land unevenly. Only when the user left the refresh rate on automatic. Checked every
+     *  second: the surface appears after start, and the cap can change while playing. */
+    private void hintFrameRate() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        try {
+            if (!"auto".equals(Settings.get(this, game(), Settings.HZ))) return;
+            float cap = Float.parseFloat(capNow);
+            if (cap == hintedRate || mSurface == null) return;
+            android.view.Surface sf = mSurface.getHolder().getSurface();
+            if (sf == null || !sf.isValid()) return;
+            sf.setFrameRate(cap, cap > 0 ? android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                                         : android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            hintedRate = cap;
+            System.out.println("[cellnative] display told the game's frame rate: " + (cap > 0 ? (int) cap + " fps" : "no preference"));
+        } catch (Exception ignored) {
+        }
     }
 
     /** Ask the screen for a refresh rate (the phone may still choose otherwise, for example in power saving). */

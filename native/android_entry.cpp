@@ -828,6 +828,11 @@ static void start_profiler()
 {
     const char* e = getenv("CELLNATIVE_PROFILE");
     if (!e || e[0] != '1') return;
+    /* With the profile on, also list every 10 s the firmware calls made most often
+     * and the sleep calls that spin (by thread and calling address): together with
+     * the [prof] lines they say what a busy thread is doing, not just where. */
+    setenv("PS3_HLE_TOP", "10", 0);
+    setenv("PS3_POLLTOP", "10", 0);
     const char* file = getenv("CELLNATIVE_PROFILE_FILE");
     if (file && *file) {                                   /* mkdir -p of its folder */
         char dir[1024];

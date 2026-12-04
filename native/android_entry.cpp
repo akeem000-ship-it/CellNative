@@ -341,15 +341,104 @@ static void leave_quietly(void)
     _exit(s_exit_code);                 /* -> __wrap__exit: drains the log first */
 }
 
+/* ---- ADPF performance hints ---------------------------------------------------------
+ * Android's governor sets CPU clocks from recent load, and a game that waits on itself
+ * (PPU on SPU, SPU on PPU) looks half idle to it, so clocks sag and frames run long.
+ * A performance-hint session (ADPF, Android 13+) fixes that: each frame the Vulkan
+ * backend tells us how long the frame's work took (ps3recomp_vk_frame_work), we pass it
+ * on against the target (33.3 ms, or the frame cap), and the system raises clocks or
+ * moves the session's threads to bigger cores when frames run over. The session holds
+ * the busiest threads, refreshed every 5 s by the CPU report. Loaded with dlsym so the
+ * app still starts on phones without it. CELLNATIVE_ADPF=0 turns it off. */
+struct APerformanceHintManager;
+struct APerformanceHintSession;
+static struct {
+    APerformanceHintManager* (*get_manager)();
+    APerformanceHintSession* (*create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
+    int (*update_target)(APerformanceHintSession*, int64_t);
+    int (*report)(APerformanceHintSession*, int64_t);
+    int (*set_threads)(APerformanceHintSession*, const pid_t*, size_t);   /* Android 14+ */
+    void (*close)(APerformanceHintSession*);
+    APerformanceHintManager* mgr;
+    APerformanceHintSession* session;
+    int64_t target_ns;
+    int off;
+    unsigned long frames, over;
+} s_adpf;
+static pthread_mutex_t s_adpf_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static const int64_t kAdpfDefaultTarget = 33333333;
+
+static void adpf_init()
+{
+    const char* e = getenv("CELLNATIVE_ADPF");
+    if (e && e[0] == '0') { s_adpf.off = 1; return; }
+    void* h = dlopen("libandroid.so", RTLD_NOW);
+    if (!h) { s_adpf.off = 1; return; }
+    *(void**)&s_adpf.get_manager   = dlsym(h, "APerformanceHint_getManager");
+    *(void**)&s_adpf.create        = dlsym(h, "APerformanceHint_createSession");
+    *(void**)&s_adpf.update_target = dlsym(h, "APerformanceHint_updateTargetWorkDuration");
+    *(void**)&s_adpf.report        = dlsym(h, "APerformanceHint_reportActualWorkDuration");
+    *(void**)&s_adpf.set_threads   = dlsym(h, "APerformanceHint_setThreads");
+    *(void**)&s_adpf.close         = dlsym(h, "APerformanceHint_closeSession");
+    if (!s_adpf.get_manager || !s_adpf.create || !s_adpf.report || !s_adpf.update_target) {
+        printf("[adpf] performance hints not available on this phone\n");
+        s_adpf.off = 1;
+        return;
+    }
+    s_adpf.mgr = s_adpf.get_manager();
+    if (!s_adpf.mgr) { printf("[adpf] no performance hint manager\n"); s_adpf.off = 1; }
+}
+
+/* Called by the CPU report with the busiest threads, busiest first. */
+static void adpf_set_threads(const std::vector<int32_t>& tids)
+{
+    if (s_adpf.off || tids.empty()) return;
+    pthread_mutex_lock(&s_adpf_mu);
+    if (!s_adpf.session) {
+        s_adpf.target_ns = kAdpfDefaultTarget;
+        s_adpf.session = s_adpf.create(s_adpf.mgr, tids.data(), tids.size(), s_adpf.target_ns);
+        printf("[adpf] performance hint session %s for %zu threads\n", s_adpf.session ? "on" : "refused", tids.size());
+        if (!s_adpf.session) s_adpf.off = 1;
+    } else if (s_adpf.set_threads) {
+        std::vector<pid_t> p(tids.begin(), tids.end());
+        s_adpf.set_threads(s_adpf.session, p.data(), p.size());
+    } else if (s_adpf.close) {        /* Android 13: no setThreads, so start a new session */
+        s_adpf.close(s_adpf.session);
+        s_adpf.session = s_adpf.create(s_adpf.mgr, tids.data(), tids.size(), s_adpf.target_ns);
+        if (!s_adpf.session) s_adpf.off = 1;
+    }
+    pthread_mutex_unlock(&s_adpf_mu);
+}
+
+extern "C" __attribute__((visibility("default")))
+void ps3recomp_vk_frame_work(long long work_ns, long long target_ns)
+{
+    if (s_adpf.off || !s_adpf.session || work_ns <= 0) return;
+    if (work_ns > 2000000000LL) return;              /* a load stall, not a frame */
+    const int64_t target = target_ns > 0 ? target_ns : kAdpfDefaultTarget;
+    if (pthread_mutex_trylock(&s_adpf_mu) != 0) return;
+    if (s_adpf.session) {
+        if (target != s_adpf.target_ns && s_adpf.update_target(s_adpf.session, target) == 0)
+            s_adpf.target_ns = target;
+        s_adpf.report(s_adpf.session, work_ns);
+        s_adpf.frames++;
+        if (work_ns > target) s_adpf.over++;
+    }
+    pthread_mutex_unlock(&s_adpf_mu);
+}
+
 /* ---- CPU report -----------------------------------------------------------------
  * Every 5 s, one log line with the busiest threads and how much of a core each used
  * ("ppu LoopRender 97%"). A game thread near 100% means its code is too slow for the
  * frame; game threads far below while the frame rate is low mean they are waiting on
  * each other. Reads /proc, which costs well under a millisecond. CELLNATIVE_CPU=0 turns
  * it off. */
-static void* cpu_report_thread(void*)
+static void* cpu_report_thread(void* arg)
 {
     prctl(PR_SET_NAME, "cn cpu report", 0, 0, 0);
+    const bool show = arg != NULL;          /* print [cpu] lines; off still feeds ADPF */
+    std::vector<int32_t> adpf_tids;
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
     struct timespec t0;
@@ -363,6 +452,7 @@ static void* cpu_report_thread(void*)
         std::vector<std::pair<double, std::string>> rows;
         std::map<int, unsigned long long> now;
         double total = 0;
+        std::vector<std::pair<double, int32_t>> busy;
         DIR* d = opendir("/proc/self/task");
         if (!d) return NULL;
         while (struct dirent* e = readdir(d)) {
@@ -389,9 +479,22 @@ static void* cpu_report_thread(void*)
             const double pct = 100.0 * (double)(ticks - it->second) / hz / secs;
             total += pct;
             if (pct >= 3.0) rows.push_back({ pct, name });
+            if (pct >= 10.0 && name.compare(0, 3, "cn ") != 0) busy.push_back({ pct, tid });
         }
         closedir(d);
         last.swap(now);
+        if (!busy.empty()) {
+            std::sort(busy.begin(), busy.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::vector<int32_t> tids;
+            for (size_t i = 0; i < busy.size() && i < 8; i++) tids.push_back(busy[i].second);
+            if (tids != adpf_tids) { adpf_set_threads(tids); adpf_tids = tids; }
+        }
+        if (!s_adpf.off && s_adpf.session && s_adpf.frames) {
+            if (show) printf("[adpf] %lu frames reported, %lu over the %.1f ms target\n",
+                             s_adpf.frames, s_adpf.over, s_adpf.target_ns / 1e6);
+            s_adpf.frames = s_adpf.over = 0;
+        }
+        if (!show) continue;
         if (rows.empty() && total == 0) continue;
         std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         std::string line;
@@ -487,6 +590,64 @@ static std::string prof_kind(const std::string& name, const char* file)
     return "other";
 }
 
+/* Names for code dladdr cannot name: static functions have no dynamic symbol, but the
+ * converter keeps libgame.so's full symbol table (.symtab; only debug info is stripped),
+ * so read it from the file once and look the address up there. Other libraries
+ * (libc, the driver) ship without one and stay "[libc.so]". */
+#include <elf.h>
+#include <sys/mman.h>
+struct ElfFuncs { std::vector<std::pair<uintptr_t, uint32_t>> at; std::vector<std::string> names; std::vector<uint64_t> size; };
+static const ElfFuncs* prof_elf_funcs(const char* path)
+{
+    static std::map<std::string, ElfFuncs*> cache;
+    auto it = cache.find(path);
+    if (it != cache.end()) return it->second;
+    ElfFuncs* out = new ElfFuncs;
+    cache[path] = out;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return out;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(Elf64_Ehdr)) { close(fd); return out; }
+    void* m = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return out;
+    const uint8_t* b = (const uint8_t*)m;
+    const size_t len = (size_t)st.st_size;
+    const Elf64_Ehdr* eh = (const Elf64_Ehdr*)b;
+    if (memcmp(eh->e_ident, ELFMAG, SELFMAG) == 0 && eh->e_ident[EI_CLASS] == ELFCLASS64
+        && eh->e_shoff && eh->e_shoff + (size_t)eh->e_shnum * sizeof(Elf64_Shdr) <= len) {
+        const Elf64_Shdr* sh = (const Elf64_Shdr*)(b + eh->e_shoff);
+        for (int i = 0; i < eh->e_shnum; i++) {
+            if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh->e_shnum) continue;
+            const Elf64_Shdr& strs = sh[sh[i].sh_link];
+            if (sh[i].sh_offset + sh[i].sh_size > len || strs.sh_offset + strs.sh_size > len) continue;
+            const Elf64_Sym* sy = (const Elf64_Sym*)(b + sh[i].sh_offset);
+            const size_t n = sh[i].sh_size / sizeof(Elf64_Sym);
+            for (size_t k = 0; k < n; k++) {
+                if (ELF64_ST_TYPE(sy[k].st_info) != STT_FUNC || !sy[k].st_value || sy[k].st_name >= strs.sh_size) continue;
+                out->at.push_back({ (uintptr_t)sy[k].st_value, (uint32_t)out->names.size() });
+                out->names.push_back((const char*)(b + strs.sh_offset + sy[k].st_name));
+                out->size.push_back(sy[k].st_size);
+            }
+        }
+    }
+    munmap(m, len);
+    std::sort(out->at.begin(), out->at.end());
+    printf("[prof] %zu function names read from %s\n", out->at.size(), path);
+    return out;
+}
+
+/* The name of the function holding pc (an offset from the library's load address), or NULL. */
+static const char* prof_elf_name(const ElfFuncs* f, uintptr_t off)
+{
+    auto it = std::upper_bound(f->at.begin(), f->at.end(), std::make_pair(off, UINT32_MAX));
+    if (it == f->at.begin()) return NULL;
+    --it;
+    const uint64_t sz = f->size[it->second];
+    if (sz ? off >= it->first + sz : off - it->first > 4096) return NULL;
+    return f->names[it->second].c_str();
+}
+
 static std::string prof_thread_name(int tid)
 {
     char path[64], buf[32] = {0};
@@ -549,8 +710,16 @@ static void* prof_thread(void*)
                     kind = prof_kind(name, info.dli_fname);
                 } else if (pc && dladdr((void*)pc, &info) && info.dli_fname) {
                     const char* b = strrchr(info.dli_fname, '/');
-                    name = std::string("[") + (b ? b + 1 : info.dli_fname) + "]";
-                    kind = prof_kind(name, info.dli_fname);
+                    const char* local = NULL;
+                    if (strstr(info.dli_fname, "libgame") || strstr(info.dli_fname, "libmain"))
+                        local = prof_elf_name(prof_elf_funcs(info.dli_fname), pc - (uintptr_t)info.dli_fbase);
+                    if (local) {
+                        name = prof_short(local);
+                        kind = prof_kind(name, info.dli_fname);
+                    } else {
+                        name = std::string("[") + (b ? b + 1 : info.dli_fname) + "]";
+                        kind = prof_kind(name, info.dli_fname);
+                    }
                 } else {
                     name = "[unknown]";
                     kind = "other";
@@ -691,9 +860,11 @@ static void start_profiler()
 static void start_cpu_report()
 {
     const char* e = getenv("CELLNATIVE_CPU");
-    if (e && e[0] == '0') return;
+    const bool show = !(e && e[0] == '0');
+    adpf_init();
+    if (!show && s_adpf.off) return;
     pthread_t t;
-    if (pthread_create(&t, NULL, cpu_report_thread, NULL) == 0) pthread_detach(t);
+    if (pthread_create(&t, NULL, cpu_report_thread, show ? (void*)1 : NULL) == 0) pthread_detach(t);
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -718,6 +889,9 @@ int SDL_main(int argc, char** argv)
      * always: hundreds of thousands of lines a minute through one lock slow the game
      * down. Quiet by default; PS3_VERBOSE=1 in a game's Extra settings brings it back. */
     setenv("PS3_VERBOSE", "0", 0);
+    /* Each SPU thread remembers its own MFC engine instead of taking the shared
+     * registry lock on every channel access (six SPU threads bounced that lock). */
+    setenv("SPU_MFC_LOOKUP_CACHE", "1", 0);
     if (argc > 6 && argv[6] && *argv[6]) {
         std::string all = argv[6];
         size_t start = 0;

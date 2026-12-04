@@ -166,7 +166,7 @@ index ca65aa3..2fb524e 100644
      printf("test_pad_keyboard: ok\n");
      return 0;
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index 6f32585..95969e2 100644
+index 6f32585..bb4518f 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
 @@ -76,6 +76,7 @@
@@ -268,7 +268,7 @@ index 6f32585..95969e2 100644
  /* ---------------------------------------------------------------------------
   * Device selection: PS3RECOMP_VK_DEVICE if set, else the first discrete GPU,
   * else integrated, else anything that is not a CPU rasteriser, else whatever
-@@ -614,8 +692,48 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
+@@ -614,11 +692,98 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
      return r;
  }
  
@@ -311,13 +311,72 @@ index 6f32585..95969e2 100644
 +#endif
 +}
 +
++#if defined(__ANDROID__) || defined(__linux__)
++/* Host hook (CellNative's Android entry: ADPF performance hints). work_ns is the time from
++ * the end of the previous present to the start of this one, before any frame-cap sleep --
++ * how long the frame's own work took. target_ns is the cap's frame time, 0 when uncapped.
++ * Weak, so builds without a host hook link unchanged. */
++extern void ps3recomp_vk_frame_work(long long work_ns, long long target_ns) __attribute__((weak));
++static long long vk_mono_ns(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
++}
++#endif
++
  static VkResult vk_queue_present(const VkPresentInfoKHR* pi)
  {
++#if defined(__ANDROID__) || defined(__linux__)
++    static long long last_end = 0;
++    if (ps3recomp_vk_frame_work) {
++        const long long t0 = vk_mono_ns();
++        if (last_end > 0 && t0 > last_end) {
++            const double iv = s_fps_cap_interval;
++            ps3recomp_vk_frame_work(t0 - last_end, iv > 0.0 ? (long long)(iv * 1e9) : 0);
++        }
++    }
++#endif
 +    vk_fps_cap_wait();
      pthread_mutex_lock(&s_vk.queue_mu);
      const VkResult r = pvkQueuePresentKHR(s_vk.queue, pi);
      pthread_mutex_unlock(&s_vk.queue_mu);
-@@ -1090,7 +1208,8 @@ static VkPipeline vk_get_pipeline(int ztest, int zwrite, u32 cmp)
++#if defined(__ANDROID__) || defined(__linux__)
++    if (ps3recomp_vk_frame_work) last_end = vk_mono_ns();
++#endif
++    return r;
++}
++
++/* Time the CPU spends waiting on the GPU (fences) and on the display (image
++ * acquire), summed over all threads and reported per frame in the [RSX FPS] line
++ * (gpu_wait_ms): near the frame time means the GPU or display is the limit, near 0
++ * means the CPU side is. */
++static volatile unsigned long long s_vk_gpu_wait_ns;
++static VkResult vk_wait_fences_timed(VkDevice d, uint32_t n, const VkFence* f, VkBool32 all, uint64_t timeout)
++{
++    const double t0 = vk_now_seconds();
++    const VkResult r = pvkWaitForFences(d, n, f, all, timeout);
++    __atomic_add_fetch(&s_vk_gpu_wait_ns, (unsigned long long)((vk_now_seconds() - t0) * 1e9), __ATOMIC_RELAXED);
++    return r;
++}
++static VkResult vk_acquire_timed(VkDevice d, VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t* idx)
++{
++    const double t0 = vk_now_seconds();
++    const VkResult r = pvkAcquireNextImageKHR(d, sc, timeout, sem, fence, idx);
++    __atomic_add_fetch(&s_vk_gpu_wait_ns, (unsigned long long)((vk_now_seconds() - t0) * 1e9), __ATOMIC_RELAXED);
+     return r;
+ }
+ 
+@@ -662,7 +827,7 @@ static int vk_submit_and_wait(void)
+                         .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd };
+     VK_CHECK(pvkResetFences(s_vk.device, 1, &s_vk.fence), "vkResetFences");
+     VK_CHECK(vk_queue_submit(&si, s_vk.fence), "vkQueueSubmit");
+-    VK_CHECK(pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
++    VK_CHECK(vk_wait_fences_timed(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+     return 0;
+ }
+ 
+@@ -1090,7 +1255,8 @@ static VkPipeline vk_get_pipeline(int ztest, int zwrite, u32 cmp)
          .pDynamicState = &dy, .layout = s_vk.pipe_layout, .renderPass = s_vk.render_pass,
          .subpass = 0 };
      VkPipeline p = VK_NULL_HANDLE;
@@ -327,7 +386,7 @@ index 6f32585..95969e2 100644
      if (r != VK_SUCCESS) { VK_LOG("vkCreateGraphicsPipelines failed (%d)\n", (int)r); return VK_NULL_HANDLE; }
      s_vk.pipelines[slot] = p;
      return p;
-@@ -1431,7 +1550,8 @@ static VkPipeline vk_guest_pipeline(int vs, int fs, int ztest, int zwrite, u32 c
+@@ -1431,7 +1597,8 @@ static VkPipeline vk_guest_pipeline(int vs, int fs, int ztest, int zwrite, u32 c
          .pDynamicState = &dy, .layout = s_g.pipe_layout, .renderPass = s_vk.render_pass,
          .subpass = 0 };
      VkPipeline p = VK_NULL_HANDLE;
@@ -337,7 +396,7 @@ index 6f32585..95969e2 100644
      if (r != VK_SUCCESS) {
          VK_LOG("guest pipeline: vkCreateGraphicsPipelines failed (%d)\n", (int)r);
          return VK_NULL_HANDLE;
-@@ -2033,6 +2153,28 @@ static int vk_create_swapchain(void)
+@@ -2033,6 +2200,28 @@ static int vk_create_swapchain(void)
      }
      if (!ext.width || !ext.height) return 1;   /* minimized: no drawable area, try again once it is shown */
  
@@ -366,7 +425,7 @@ index 6f32585..95969e2 100644
      u32 count = caps.minImageCount + 1;
      if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
  
-@@ -2052,7 +2194,7 @@ static int vk_create_swapchain(void)
+@@ -2052,7 +2241,7 @@ static int vk_create_swapchain(void)
          .imageExtent = ext, .imageArrayLayers = 1,
          .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
@@ -375,7 +434,7 @@ index 6f32585..95969e2 100644
          .presentMode = VK_PRESENT_MODE_FIFO_KHR,   /* the one mode every driver has */
          .clipped = VK_TRUE, .oldSwapchain = old,
      };
-@@ -2078,6 +2220,12 @@ static int vk_create_swapchain(void)
+@@ -2078,6 +2267,12 @@ static int vk_create_swapchain(void)
          VK_CHECK(pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sc_done[i]), "vkCreateSemaphore");
  
      s_vk.sc_extent = ext;
@@ -388,7 +447,7 @@ index 6f32585..95969e2 100644
      s_vk.sc_count = n;
      VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
      return 0;
-@@ -2099,6 +2247,23 @@ static int vk_window_hidden(void)
+@@ -2099,6 +2294,23 @@ static int vk_window_hidden(void)
      return w <= 0 || h <= 0;
  }
  
@@ -412,7 +471,25 @@ index 6f32585..95969e2 100644
  static void vk_swapchain_lost(void)
  {
      if (vk_window_hidden()) { s_vk_resized = 1; return; }   /* recreated once it is shown again */
-@@ -2216,8 +2381,9 @@ static void vk_present_window(void)
+@@ -2177,7 +2389,7 @@ static void vk_present_window(void)
+     }
+ 
+     u32 idx = 0;
+-    VkResult r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, UINT64_MAX,
++    VkResult r = vk_acquire_timed(s_vk.device, s_vk.swapchain, UINT64_MAX,
+                                         s_vk.sem_acquire, VK_NULL_HANDLE, &idx);
+     if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return; }
+     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+@@ -2206,7 +2418,7 @@ static void vk_present_window(void)
+     if (vk_queue_submit(&si, s_vk.window_fence) != VK_SUCCESS) {
+         VK_LOG("vkQueueSubmit (window) failed\n"); return;
+     }
+-    pvkWaitForFences(s_vk.device, 1, &s_vk.window_fence, VK_TRUE, UINT64_MAX);
++    vk_wait_fences_timed(s_vk.device, 1, &s_vk.window_fence, VK_TRUE, UINT64_MAX);
+ 
+     VkPresentInfoKHR pi = {
+         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+@@ -2216,8 +2428,9 @@ static void vk_present_window(void)
      r = vk_queue_present(&pi);
      if (s_vk.fps_on && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
          metal_frame_rate_presented(&s_vk.fps, vk_now_seconds());
@@ -424,7 +501,59 @@ index 6f32585..95969e2 100644
  }
  
  static double vk_now_seconds(void)
-@@ -2399,8 +2565,9 @@ static void vk_present_direct_end(VkCommandBuffer cb)
+@@ -2232,9 +2445,13 @@ static void vk_fps_report(int final)
+ {
+     const double now = vk_now_seconds();
+     if (final ? (s_vk.fps.guest == 0 && s_vk.fps.displayed == 0) : now - s_vk.fps.epoch < 1.0) return;
++    const double span = now - s_vk.fps.epoch;
+     MetalFrameRateSample r = metal_frame_rate_sample(&s_vk.fps, now);
+-    fprintf(stderr, "[RSX FPS] display=%.2f guest=%.2f avg_ms=%.2f p95_ms=%.2f max_ms=%.2f age_s=%.2f clock=host_present_call window=%d\n",
+-            r.display_fps, r.guest_fps, r.average_ms, r.p95_ms, r.worst_ms, r.age_seconds, s_vk.windowed && s_vk.swapchain ? 1 : 0);
++    const unsigned long long wait_ns = __atomic_exchange_n(&s_vk_gpu_wait_ns, 0ull, __ATOMIC_RELAXED);
++    const double frames = r.display_fps * span;
++    fprintf(stderr, "[RSX FPS] display=%.2f guest=%.2f avg_ms=%.2f p95_ms=%.2f max_ms=%.2f age_s=%.2f clock=host_present_call window=%d gpu_wait_ms=%.1f\n",
++            r.display_fps, r.guest_fps, r.average_ms, r.p95_ms, r.worst_ms, r.age_seconds, s_vk.windowed && s_vk.swapchain ? 1 : 0,
++            frames >= 1.0 ? wait_ns / 1e6 / frames : 0.0);
+ }
+ 
+ static void vk_dump_ppm(const unsigned char* rgba)
+@@ -2293,7 +2510,7 @@ static void vk_present_wait_gpu(void)
+ {
+     for (u32 i = 0; i < VK_PRESENT_SLOTS; i++)
+         if (__atomic_load_n(&s_vk.present_busy[i], __ATOMIC_ACQUIRE) && s_vk.present_fences[i])
+-            pvkWaitForFences(s_vk.device, 1, &s_vk.present_fences[i], VK_TRUE, UINT64_MAX);
++            vk_wait_fences_timed(s_vk.device, 1, &s_vk.present_fences[i], VK_TRUE, UINT64_MAX);
+     vk_pt_wait_stages();   /* a present thread's copies out of a surface */
+ }
+ 
+@@ -2302,7 +2519,7 @@ static void vk_present_wait_gpu(void)
+ static void vk_present_complete_locked(void)
+ {
+     if (!s_vk.present_inflight) return;
+-    pvkWaitForFences(s_vk.device, 1, &s_vk.present_fence, VK_TRUE, UINT64_MAX);
++    vk_wait_fences_timed(s_vk.device, 1, &s_vk.present_fence, VK_TRUE, UINT64_MAX);
+     __atomic_store_n(&s_vk.present_busy[s_vk.present_slot], 0, __ATOMIC_RELEASE);
+     __atomic_store_n(&s_vk.present_inflight, 0, __ATOMIC_RELEASE);
+ 
+@@ -2326,7 +2543,7 @@ static VkCommandBuffer vk_present_record_begin(void)
+     vk_present_complete_locked();
+     const u32 slot = (s_vk.present_slot + 1u) % VK_PRESENT_SLOTS;
+     if (s_vk.present_busy[slot]) {
+-        pvkWaitForFences(s_vk.device, 1, &s_vk.present_fences[slot], VK_TRUE, UINT64_MAX);
++        vk_wait_fences_timed(s_vk.device, 1, &s_vk.present_fences[slot], VK_TRUE, UINT64_MAX);
+         __atomic_store_n(&s_vk.present_busy[slot], 0, __ATOMIC_RELEASE);
+     }
+     s_vk.present_slot = slot;
+@@ -2361,7 +2578,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
+                 s_vk.present_acquire[slot] = VK_NULL_HANDLE;
+         }
+         acquire = s_vk.present_acquire[slot];
+-        VkResult r = acquire ? pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, UINT64_MAX,
++        VkResult r = acquire ? vk_acquire_timed(s_vk.device, s_vk.swapchain, UINT64_MAX,
+                                                       acquire, VK_NULL_HANDLE, &idx)
+                              : VK_ERROR_INITIALIZATION_FAILED;
+         if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); window = 0; }
+@@ -2399,8 +2616,9 @@ static void vk_present_direct_end(VkCommandBuffer cb)
              .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
          };
          VkResult r = vk_queue_present(&pi);
@@ -436,7 +565,52 @@ index 6f32585..95969e2 100644
      }
  }
  
-@@ -3115,8 +3282,9 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+@@ -2930,7 +3148,7 @@ static void vk_pt_wait_stages(void)
+ {
+     for (u32 i = 0; i < VK_PT_STAGE_CMDS; i++)
+         if (__atomic_load_n(&s_vpt.stage_busy[i], __ATOMIC_ACQUIRE) && s_vpt.stage_fences[i])
+-            pvkWaitForFences(s_vk.device, 1, &s_vpt.stage_fences[i], VK_TRUE, UINT64_MAX);
++            vk_wait_fences_timed(s_vk.device, 1, &s_vpt.stage_fences[i], VK_TRUE, UINT64_MAX);
+ }
+ 
+ static void vk_pt_destroy_image(u32 slot)   /* the queue is idle */
+@@ -2964,7 +3182,7 @@ static int vk_pt_stage(void* user, uint32_t slot, uint32_t surface)
+     const u32 c = s_vpt.stage_next;
+     s_vpt.stage_next = (c + 1u) % VK_PT_STAGE_CMDS;
+     if (__atomic_load_n(&s_vpt.stage_busy[c], __ATOMIC_ACQUIRE)) {   /* six stages back: GPU lag only */
+-        pvkWaitForFences(s_vk.device, 1, &s_vpt.stage_fences[c], VK_TRUE, UINT64_MAX);
++        vk_wait_fences_timed(s_vk.device, 1, &s_vpt.stage_fences[c], VK_TRUE, UINT64_MAX);
+         __atomic_store_n(&s_vpt.stage_busy[c], 0, __ATOMIC_RELEASE);
+     }
+     pthread_mutex_lock(&s_vk.present_mu);
+@@ -3027,7 +3245,7 @@ static int vk_pt_stage(void* user, uint32_t slot, uint32_t surface)
+         /* Outside present_mu, so a held stage can leave its hold. Only this
+          * thread stages, so `readback` is not reused meanwhile. A dumped
+          * frame waits for its copy, as a read-back present does. */
+-        pvkWaitForFences(s_vk.device, 1, &s_vpt.stage_fences[c], VK_TRUE, UINT64_MAX);
++        vk_wait_fences_timed(s_vk.device, 1, &s_vpt.stage_fences[c], VK_TRUE, UINT64_MAX);
+         vk_invalidate(&s_vk.readback);
+         const unsigned char* px = (const unsigned char*)s_vk.readback.ptr;
+         const size_t centre = ((size_t)(s_vk.height / 2) * s_vk.width + s_vk.width / 2) * 4;
+@@ -3046,7 +3264,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+     const u32 k = s_vpt.show_next;
+     s_vpt.show_next = (k + 1u) % VK_PT_SHOW_SLOTS;
+     if (s_vpt.show_busy[k]) {
+-        pvkWaitForFences(s_vk.device, 1, &s_vpt.show_fences[k], VK_TRUE, UINT64_MAX);
++        vk_wait_fences_timed(s_vk.device, 1, &s_vpt.show_fences[k], VK_TRUE, UINT64_MAX);
+         s_vpt.show_busy[k] = 0;
+     }
+     u32 idx = 0;
+@@ -3058,7 +3276,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+     if (window) {
+         VkResult r;
+         for (;;) {
+-            r = pvkAcquireNextImageKHR(s_vk.device, s_vk.swapchain, 100000000ull /* 100 ms */,
++            r = vk_acquire_timed(s_vk.device, s_vk.swapchain, 100000000ull /* 100 ms */,
+                                        s_vpt.show_acquire[k], VK_NULL_HANDLE, &idx);
+             if ((r == VK_TIMEOUT || r == VK_NOT_READY) && !__atomic_load_n(&s_vpt.stopping, __ATOMIC_ACQUIRE))
+                 continue;
+@@ -3115,8 +3333,9 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
              .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
          };
          const VkResult r = vk_queue_present(&pi);
@@ -448,7 +622,7 @@ index 6f32585..95969e2 100644
      }
      timing->blit_ns = rsx_present_thread_now() - t1;
      return 1;
-@@ -4002,7 +4170,8 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx)
+@@ -4002,7 +4221,8 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx)
          .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
          .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
          .layout = layout, .renderPass = rp, .subpass = 0 };
@@ -458,7 +632,7 @@ index 6f32585..95969e2 100644
                                     &P->variant[topo_idx]) != VK_SUCCESS) {
          VK_LOG("engine: vkCreateGraphicsPipelines failed\n");
          P->variant[topo_idx] = VK_NULL_HANDLE;
-@@ -4678,7 +4847,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+@@ -4678,7 +4898,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
          ci.enabledExtensionCount   = s_vk.inst_ext_count;
          ci.ppEnabledExtensionNames = s_vk.inst_exts;
      }
@@ -480,7 +654,7 @@ index 6f32585..95969e2 100644
      if (ir != VK_SUCCESS && s_vk.windowed) {
          vk_window_drop("vkCreateInstance with the surface extensions failed");
          ci.enabledExtensionCount = 0;
-@@ -4736,6 +4918,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+@@ -4736,6 +4969,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
                                 .pEnabledFeatures = &want };
      VK_CHECK(pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device), "vkCreateDevice");
      if (vk_load_device_functions()) return -1;
@@ -488,7 +662,7 @@ index 6f32585..95969e2 100644
      if (s_vk.windowed && vk_load_wsi_device_functions())
          vk_window_drop("the driver has no swapchain functions");
      pvkGetDeviceQueue(s_vk.device, s_vk.queue_family, 0, &s_vk.queue);
-@@ -4895,6 +5078,11 @@ void rsx_vulkan_backend_shutdown(void)
+@@ -4895,6 +5129,11 @@ void rsx_vulkan_backend_shutdown(void)
          }
          if (s_vk.window_fence)  pvkDestroyFence(s_vk.device, s_vk.window_fence, NULL);
          if (s_vk.present_pool)  pvkDestroyCommandPool(s_vk.device, s_vk.present_pool, NULL);
@@ -591,11 +765,57 @@ index de3a1ce..6032b67 100644
  #else
      /* Apple Silicon has no thread affinity; QoS (above) is the lever there. */
      (void)pt; (void)mask;
+diff --git a/runtime/ppu/ppu_context.h b/runtime/ppu/ppu_context.h
+index 4199c58..07f9715 100644
+--- a/runtime/ppu/ppu_context.h
++++ b/runtime/ppu/ppu_context.h
+@@ -98,6 +98,13 @@ typedef struct ppu_context {
+     /* VRSAVE (SPR 256): software-managed; kept so mfspr returns what mtspr wrote */
+     uint32_t vrsave;
+ 
++    /* Pending cross-fragment branch of lifted code (its g_trampoline_fn). Kept here,
++     * not in thread-local storage: in a library loaded with dlopen (every Android
++     * app library) each thread-local access is a call into the dynamic linker's TLS
++     * resolver, and lifted code checked it after every call. Runtime drains check
++     * both this and the thread-local g_trampoline_fn. Must stay the LAST field. */
++    void (*tramp_fn)(void*);
++
+ } ppu_context;
+ 
+ /* ---------------------------------------------------------------------------
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 341b710..770864b 100644
+index 341b710..2db76be 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
-@@ -3357,6 +3357,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
+@@ -2260,6 +2260,13 @@ void flow_lookup_alloc(unsigned int p) {
+ 
+ /* Cross-fragment trampoline pointer (matches the lifted header's TLS decl). */
+ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
++/* Run the pending cross-fragment branches of lifted code: current lifts leave them in
++ * ctx->tramp_fn, lifts made before 0.6.27 in the thread-local g_trampoline_fn. */
++#define PPU_DRAIN_BOTH(c, each) for (;;) { \
++        void (*tf_)(void*) = (c)->tramp_fn; \
++        if (tf_) (c)->tramp_fn = 0; \
++        else { tf_ = g_trampoline_fn; if (!tf_) break; g_trampoline_fn = 0; } \
++        each; tf_((void*)(c)); }
+ 
+ /* Per-thread active guest context, for the crash handler to report the guest PC
+  * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
+@@ -3078,12 +3085,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+         if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
+         g_vcall_sp++;
+         fn(ctx);
+-        while (g_trampoline_fn) {
+-            void (*tf)(void*) = g_trampoline_fn;
+-            g_trampoline_fn = 0;
+-            if (_tf) ctx->gpr[2] = _toc0;
+-            tf(ctx);
+-        }
++        PPU_DRAIN_BOTH(ctx, if (_tf) ctx->gpr[2] = _toc0);
+         if (g_vcall_sp > 0) g_vcall_sp--;
+         /* PPU_RETWATCH=<hex>: catch the first vcall(s) whose RETURN value (r3)
+          * equals this, pinning the exact virtual method that produces the poison. */
+@@ -3357,6 +3359,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
          logged++;
      }
  }
@@ -604,7 +824,7 @@ index 341b710..770864b 100644
  
  /* The real lv2 syscall table (runtime/syscalls/lv2_register.c). */
  extern "C" int lv2_try_syscall(ppu_context* ctx);
-@@ -3463,10 +3465,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3463,10 +3467,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
      switch (num) {
      case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
                     * info = { u32 total_user_memory; u32 available_user_memory } */
@@ -620,6 +840,42 @@ index 341b710..770864b 100644
          return;
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
+@@ -4011,7 +4016,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
+     }
+     g_active_ctx = ctx;
+     fn(ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(ctx); }
++    PPU_DRAIN_BOTH(ctx, (void)0);
+ }
+ 
+ /* Install that trampoline without going through ppu_run().
+@@ -4167,7 +4172,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+ #endif
+     g_active_ctx = &ctx;
+     fn(&ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
++    PPU_DRAIN_BOTH((&ctx), (void)0);
+     g_active_ctx = saved_active;
+     return ctx.gpr[3];
+ }
+@@ -4224,7 +4229,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+     } trampoline_scope;
+ 
+     fn(&ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
++    PPU_DRAIN_BOTH((&ctx), (void)0);
+     *result = ctx.gpr[3];
+     return 1;
+ }
+@@ -4413,7 +4418,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
+     g_active_ctx = &ctx;
+     ppu_resv_register(&ctx);   /* main/entry thread: join the reservation set too */
+     fn(&ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
++    PPU_DRAIN_BOTH((&ctx), (void)0);
+     return 0;
+ }
+ 
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
 index 623f285..d91aee1 100644
 --- a/runtime/spu/spu_channels.c
@@ -1282,11 +1538,59 @@ index af16afd..a48406a 100644
      return dict(entry=e_entry, phs=phs, shs=shs)
  
  
+diff --git a/tools/lift_selftest.py b/tools/lift_selftest.py
+index 6073cb3..d6f4ba4 100644
+--- a/tools/lift_selftest.py
++++ b/tools/lift_selftest.py
+@@ -136,8 +136,9 @@ def gen_driver(cases_meta):
+                 # The lifter fragments a function and chains the pieces through
+                 # g_trampoline_fn; the runtime drains them after each guest call, so
+                 # the driver must too, or only the first fragment runs.
+-                "      while(g_trampoline_fn){ auto _tf=g_trampoline_fn; "
+-                "g_trampoline_fn=nullptr; _tf(&ctx); }",
++                # (lifted code keeps them in ctx.tramp_fn; the TLS one is for old lifts)
++                "      for(;;){ auto _tf=ctx.tramp_fn; if(_tf) ctx.tramp_fn=nullptr; "
++                "else { _tf=::g_trampoline_fn; if(!_tf) break; ::g_trampoline_fn=nullptr; } _tf(&ctx); }",
+                 f"      auto l={read}; auto r={cmp}; total++;",
+                 f"      bool ok=({eq}); if(!ok)fails++;",
+                 f'      printf({fmt}, "{name}", "{argstr}", l, r, ok?"OK":"FAIL"); }}',
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9..3cad819 100644
+index 6a6d9d9..14e2ae3 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -4282,9 +4282,16 @@ class PPULifter:
+@@ -107,6 +107,7 @@ typedef struct ppu_context {
+     uint64_t reserve_value; /* lwarx/stwcx. reservation value   */
+     int      reserve_valid; /* lwarx/stwcx. reservation flag    */
+     uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
++    void   (*tramp_fn)(void*);  /* pending cross-fragment branch (g_trampoline_fn) */
+ } ppu_context;
+ 
+ /* Memory access helpers (provided by runtime) */
+@@ -596,14 +597,21 @@ extern "C" void ps3_hle_call(unsigned int nid, ppu_context* ctx);
+ /* Trampoline function pointer for cross-fragment branches (TLS).
+  * PPU_THREAD_LOCAL comes from ppu_recomp.h, included above. */
+ extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
++/* Lifted code keeps the pending branch in its context instead (ctx->tramp_fn):
++ * a thread-local access in an Android app library is a call into the dynamic
++ * linker every time. Every lifted function takes `ppu_context* ctx`, and the
++ * runtime drains both places. PPU_TRAMP_TLS builds the old way. */
++#ifndef PPU_TRAMP_TLS
++#define g_trampoline_fn (ctx->tramp_fn)
++#endif
+ 
+ /* Drain pending trampolines after any call that might set g_trampoline_fn.
+  * Converts cross-fragment fallthrough chains into iterative loops. */
+-#define DRAIN_TRAMPOLINE(ctx) do { \\
++#define DRAIN_TRAMPOLINE(c) do { \\
+     while (g_trampoline_fn) { \\
+         void(*_tf)(void*) = g_trampoline_fn; \\
+         g_trampoline_fn = 0; \\
+-        _tf((void*)(ctx)); \\
++        _tf((void*)(c)); \\
+     } \\
+ } while(0)
+ 
+@@ -4282,9 +4290,16 @@ class PPULifter:
          os.replace(tmp, path)
          return True
  
@@ -1304,7 +1608,7 @@ index 6a6d9d9..3cad819 100644
          """Write the C source split across chunk files. MSVC refuses sources
          past 16,777,215 lines (C4049/C1088), which a large game exceeds in a
          single file; splitting also lets the build compile chunks in parallel
-@@ -4304,10 +4311,15 @@ class PPULifter:
+@@ -4304,10 +4319,15 @@ class PPULifter:
          table. The ranges depend only on the function list, so a relift that
          changes one function's body rewrites one file and leaves the others
          byte-identical (and, through write_if_changed, untouched)."""
@@ -1322,7 +1626,7 @@ index 6a6d9d9..3cad819 100644
  
          preamble = self._preamble_lines()
          written: list[str] = []
-@@ -4351,25 +4363,34 @@ class PPULifter:
+@@ -4351,25 +4371,34 @@ class PPULifter:
                      print(f"  WARNING: chunk {k} has {len(preamble) + len(cur)} lines "
                            f"(> {max_lines}); raise --chunks for MSVC", flush=True)
                  flush(cur, name=f"{base}_{k:03d}{ext}")
@@ -1361,7 +1665,7 @@ index 6a6d9d9..3cad819 100644
          print(f"  {changed} of {len(written)} source files changed", flush=True)
          return written
  
-@@ -5046,6 +5067,11 @@ def main() -> None:
+@@ -5046,6 +5075,11 @@ def main() -> None:
                               "units: GCC needs about 2 GB at -O1 for 240k lines, "
                               "so a host short on memory wants ~150000. With "
                               "--chunks, only the threshold for a warning.")
@@ -1373,7 +1677,7 @@ index 6a6d9d9..3cad819 100644
      parser.add_argument("--chunks", type=int, default=0,
                          help="Split the source into this many files cut by guest "
                               "code bytes, plus <source>_table for the function "
-@@ -5667,9 +5693,18 @@ def main() -> None:
+@@ -5667,9 +5701,18 @@ def main() -> None:
          print(f"Wrote {os.path.basename(src_path)}")
      else:
          print("Writing C source (split into chunks)...", flush=True)
@@ -1490,6 +1794,18 @@ index 69fc759..59cf0ed 100644
              report['errors'].append('generated registrations exceed default runtime capacity (256)')
          if sum(len(p.get('diagnostics', {}).get('functions', [])) for p in report['programs']
                 if p['status'] == 'registered') > 262144:
+diff --git a/tools/test_guest_call_completion.py b/tools/test_guest_call_completion.py
+index a942e12..b443b59 100644
+--- a/tools/test_guest_call_completion.py
++++ b/tools/test_guest_call_completion.py
+@@ -24,6 +24,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t c,uint32_t t,uint64_t a,uint64
+ using ppu_fn=void(*)(ppu_context*);
+ static ppu_context* g_active_ctx=nullptr;
+ static void(*g_trampoline_fn)(void*)=nullptr;
++#define PPU_DRAIN_BOTH(c, each) for (;;) { void (*tf_)(void*) = (c)->tramp_fn; if (tf_) (c)->tramp_fn = 0; else { tf_ = g_trampoline_fn; if (!tf_) break; g_trampoline_fn = 0; } each; tf_((void*)(c)); }
+ #define PPU_TLS_TP 0x74000130
+ static uint32_t ppu_cb_stack_sp(ppu_context*) { return 0x50000; }
+ static unsigned calls=0;static bool throwing=false,trampoline=false;
 diff --git a/tools/test_ppu_lifter_hot.py b/tools/test_ppu_lifter_hot.py
 new file mode 100644
 index 0000000..cd8822e
@@ -1573,6 +1889,84 @@ index 0000000..cd8822e
 +check(4)
 +check_stable_cuts()
 +print("PASS")
+diff --git a/tools/test_ppu_tramp_ctx.py b/tools/test_ppu_tramp_ctx.py
+new file mode 100644
+index 0000000..b6c820f
+--- /dev/null
++++ b/tools/test_ppu_tramp_ctx.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++"""Lifted code keeps its pending cross-fragment branch in ctx->tramp_fn, not TLS.
++
++Compiles the lifter's real header and source preambles with a hand-written fragment
++chain in the shape the lifter emits (`{ g_trampoline_fn = (void(*)(void*))f; return; }`
++and `f(ctx); DRAIN_TRAMPOLINE(ctx);`) and checks: the chain runs to the end, the
++thread-local g_trampoline_fn is never written, and a branch is left in ctx->tramp_fn
++for the runtime to drain when a fragment returns to it. With -DPPU_TRAMP_TLS the old
++TLS behaviour still compiles and runs.
++"""
++import os, subprocess, sys, tempfile
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)
++import ppu_lifter as L
++
++BODY = r'''
++#undef g_trampoline_fn
++extern "C" { PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr; }
++static void (*tls_slot())(void*) { return g_trampoline_fn; }
++#ifndef PPU_TRAMP_TLS
++#define g_trampoline_fn (ctx->tramp_fn)
++#endif
++static int steps;
++void func_00010008(ppu_context* ctx) { steps += 100; ctx->gpr[3] += 3; }
++void func_00010004(ppu_context* ctx) { steps += 10; ctx->gpr[3] *= 2;
++    { g_trampoline_fn = (void(*)(void*))func_00010008; return; } }
++void func_00010000(ppu_context* ctx) { steps += 1; ctx->gpr[3] = 5;
++    { g_trampoline_fn = (void(*)(void*))func_00010004; return; } }
++void func_00020000(ppu_context* ctx) { func_00010000(ctx); DRAIN_TRAMPOLINE(ctx); ctx->gpr[4] = 1; }
++int main() {
++    ppu_context ctx = {};
++    func_00020000(&ctx);                       /* caller drains the whole chain */
++    if (ctx.gpr[3] != 13 || ctx.gpr[4] != 1 || steps != 111) { printf("FAIL chain r3=%llu steps=%d\n", (unsigned long long)ctx.gpr[3], steps); return 1; }
++#ifndef PPU_TRAMP_TLS
++    if (tls_slot()) { puts("FAIL: lifted code wrote the TLS slot"); return 1; }
++    steps = 0; ctx = ppu_context{};
++    func_00010000(&ctx);                       /* returns to the runtime with a branch pending */
++    if (ctx.tramp_fn != (void(*)(void*))func_00010004 || tls_slot()) { puts("FAIL: pending branch not in ctx"); return 1; }
++#endif
++    puts("ok"); return 0;
++}
++'''
++
++def main():
++    hdr = L.HEADER_PREAMBLE
++    src = L.SOURCE_PREAMBLE
++    rt = os.path.join(os.path.dirname(HERE), "runtime")
++    with tempfile.TemporaryDirectory() as d:
++        open(os.path.join(d, "ppu_recomp.h"), "w").write(hdr)
++        open(os.path.join(d, "t.cpp"), "w").write(src + "\n#include <cstdio>\n" + BODY)
++        stubs = os.path.join(d, "stubs.cpp")
++        open(stubs, "w").write('#include "ppu_recomp.h"\n')
++        for tls in ([], ["-DPPU_TRAMP_TLS"]):
++            exe = os.path.join(d, "t")
++            cmd = ["c++", "-std=c++17", "-O1", "-w", *tls, "-I", d, "-I", rt, "-I", os.path.join(rt, "ppu"),
++                   "-I", os.path.join(os.path.dirname(HERE), "include"), "-fsyntax-only", os.path.join(d, "t.cpp")]
++            r = subprocess.run(cmd, capture_output=True, text=True)
++            if r.returncode:
++                print("FAIL compile", tls, r.stderr[-2000:]); return 1
++            # link: unresolved runtime symbols are unused; let the linker drop them
++            cmd = cmd[:-2] + [os.path.join(d, "t.cpp"), "-o", exe, "-Wl,--unresolved-symbols=ignore-all"]
++            r = subprocess.run(cmd, capture_output=True, text=True)
++            if r.returncode:
++                print("FAIL link", tls, r.stderr[-2000:]); return 1
++            out = subprocess.run([exe], capture_output=True, text=True)
++            if out.returncode or "ok" not in out.stdout:
++                print("FAIL run", tls, out.stdout, out.stderr[-500:]); return 1
++    print("PASS: lifted fragment chains run through ctx->tramp_fn (TLS untouched); PPU_TRAMP_TLS still works")
++    return 0
++
++if __name__ == "__main__":
++    sys.exit(main())
 diff --git a/tools/test_spu_idle_backoff.py b/tools/test_spu_idle_backoff.py
 new file mode 100644
 index 0000000..7c257fa

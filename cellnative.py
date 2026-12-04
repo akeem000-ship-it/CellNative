@@ -33,7 +33,7 @@ import urllib.request
 import zipfile
 
 APP_NAME = "CellNative"
-APP_VERSION = "0.6.26"
+APP_VERSION = "0.6.27"
 PACKAGE_PREFIX = "org.cellnative.game."
 
 # Where CellNative's own files are: next to this script, or inside the .exe.
@@ -1266,7 +1266,7 @@ def compile_native(tc, work, build, jobs, log, rep, frac0, frac1, max_opt=False)
     if not os.path.exists(so):
         raise CellNativeError("the build finished but produced no libmain.so")
     stripped = os.path.join(work, "libmain.so")
-    run([tc.ndk_bin("llvm-strip"), "--strip-unneeded", so, "-o", stripped], rep, log=log, quiet=True)
+    run([tc.ndk_bin("llvm-strip"), "--strip-debug", so, "-o", stripped], rep, log=log, quiet=True)
     rep.log(f"Game code: {os.path.getsize(stripped) / 1e6:.1f} MB "
             f"(full debug copy kept for crash reports: {so})")
     return stripped, secs

@@ -11,7 +11,8 @@ set(CELLNATIVE_NATIVE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 function(cellnative_game_target name)
     if(ANDROID)
         add_library(${name} SHARED ${ARGN} "${CELLNATIVE_NATIVE_DIR}/android_entry.cpp"
-                                           "${CELLNATIVE_NATIVE_DIR}/apkfs.cpp")
+                                           "${CELLNATIVE_NATIVE_DIR}/apkfs.cpp"
+                                           "${CELLNATIVE_NATIVE_DIR}/env_cache.c")
         set_target_properties(${name} PROPERTIES OUTPUT_NAME main)
         set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/main.cpp" PROPERTIES
             COMPILE_DEFINITIONS "main=cellnative_port_main")
@@ -21,8 +22,10 @@ function(cellnative_game_target name)
         target_link_options(${name} PRIVATE "-Wl,--no-undefined" "-Wl,--wrap=exit" "-Wl,--wrap=_exit")
         # The game's files are served from the APK (apkfs.cpp): every file call
         # the runtime makes inside libmain.so goes through these first.
+        # getenv answers are cached (env_cache.c): the runtime checks debug switches
+        # with getenv on hot paths, and each call walks the whole environment.
         foreach(fn fopen fdopen open __open_2 close fileno fstat stat lstat access
-                   opendir readdir closedir rewinddir)
+                   opendir readdir closedir rewinddir getenv setenv unsetenv putenv)
             target_link_options(${name} PRIVATE "-Wl,--wrap=${fn}")
         endforeach()
     else()

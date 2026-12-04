@@ -168,6 +168,13 @@ class App:
         self.no_spu = tk.BooleanVar(value=False)
         ttk.Checkbutton(o, text="Skip SPU programs (only if a conversion fails at the SPU step)",
                         variable=self.no_spu).grid(row=2, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        self.max_opt = tk.BooleanVar(value=bool(self.settings.get("max_opt")))
+        ttk.Checkbutton(o, text="Maximum optimization: all game code compiled at full speed settings "
+                               "(takes several hours, good for an overnight run)",
+                        variable=self.max_opt).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.send_after = tk.BooleanVar(value=bool(self.settings.get("send_after")))
+        ttk.Checkbutton(o, text="Send to phone when finished (leave the phone connected by USB)",
+                        variable=self.send_after).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
         o.columnconfigure(2, weight=1)
 
         # actions
@@ -403,10 +410,23 @@ class App:
         rap = self.settings.get("raps", {}).get(g["source_path"])
         chosen_elf = self.settings.get("elfs", {}).get(g["source_path"])
 
+        max_opt, send_after = self.max_opt.get(), self.send_after.get()
+        self.settings["max_opt"], self.settings["send_after"] = max_opt, send_after
+        try:
+            self._save_settings()
+        except Exception:
+            pass
+
         def job(rep):
             pack, stats, info = cn.convert(g["source_path"], elf=chosen_elf, rap=rap, disc_key=g.get("disc_key"),
                                            output_dir=self.out_dir.get(), jobs=jobs, no_spu=self.no_spu.get(),
-                                           rep=rep)
+                                           rep=rep, max_opt=max_opt)
+            if send_after:
+                try:
+                    cn.send_to_phone(pack, info, rep)
+                    rep.log("Sent to the phone.")
+                except cn.CellNativeError as e:
+                    rep.log(f"Could not send to the phone automatically ({e}). Press Send to phone when it is connected.")
             return ("built", pack, info)
         self._start(f"Converting {g['title']}", job)
 

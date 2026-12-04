@@ -33,7 +33,7 @@ import urllib.request
 import zipfile
 
 APP_NAME = "CellNative"
-APP_VERSION = "0.6.24"
+APP_VERSION = "0.6.25"
 PACKAGE_PREFIX = "org.cellnative.game."
 
 # Where CellNative's own files are: next to this script, or inside the .exe.
@@ -1055,7 +1055,7 @@ def smoke_lift(tc, work, log, rep):
     return elf, recomp
 
 
-def make_project(tc, work):
+def make_project(tc, work, max_opt=False):
     """ps3recomp's templates/project, with the game target turned into libmain.so for Android."""
     proj = os.path.join(work, "project")
     if os.path.isdir(proj):
@@ -1082,13 +1082,15 @@ def make_project(tc, work):
         raise CellNativeError("ps3recomp's project template changed shape; this CellNative needs an update")
     # The lifted files: -O1, as ps3recomp intends (Release's -O3 on them takes hours and many GB),
     # and no debug info (the NDK's default -g roughly doubles the compiler's memory on them).
-    s, n = re.subn(r'COMPILE_OPTIONS "-w;-ffp-contract=off"\)', 'COMPILE_OPTIONS "-w;-ffp-contract=off;-O1;-g0")', s)
+    # Maximum optimisation (an overnight build): -O2 for all of the game's code.
+    level = "-O2" if max_opt else "-O1"
+    s, n = re.subn(r'COMPILE_OPTIONS "-w;-ffp-contract=off"\)', 'COMPILE_OPTIONS "-w;-ffp-contract=off;' + level + ';-g0")', s)
     if n != 1:
         raise CellNativeError("ps3recomp's project template changed shape (lifted-file flags); this CellNative needs an update")
     # Files the compiler crashed on even one at a time are listed in <work>/o0_sources.txt
     # (compile_native) and built with -O0, which skips the passes that crash on giant functions.
-    at = s.index("endif()", s.index('-O1;-g0")')) + len("endif()")
-    s = s[:at] + HOT_SNIPPET + O0_SNIPPET + s[at:]
+    at = s.index("endif()", s.index(level + ';-g0")')) + len("endif()")
+    s = s[:at] + HOT_SNIPPET + O1_SNIPPET + O0_SNIPPET + s[at:]
     s = s.replace("install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)",
                   "install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin LIBRARY DESTINATION lib)")
     with open(cml, "w", encoding="utf-8") as f:
@@ -1104,6 +1106,20 @@ if(CELLNATIVE_HOT_SOURCES)
     message(STATUS "CellNative: hot functions built with -O2")
     set_source_files_properties(${CELLNATIVE_HOT_SOURCES} PROPERTIES
         COMPILE_OPTIONS "-w;-ffp-contract=off;-O2;-g0")
+endif()
+"""
+
+# Maximum optimisation: files the compiler crashed on at -O2 are listed in <work>/o1_sources.txt
+# and built at the normal -O1 instead (before the -O0 list, which still wins).
+O1_SNIPPET = r"""
+set(CELLNATIVE_O1_LIST "${CMAKE_CURRENT_SOURCE_DIR}/../o1_sources.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CELLNATIVE_O1_LIST}")
+if(EXISTS "${CELLNATIVE_O1_LIST}")
+    file(STRINGS "${CELLNATIVE_O1_LIST}" CELLNATIVE_O1_SOURCES)
+    if(CELLNATIVE_O1_SOURCES)
+        set_source_files_properties(${CELLNATIVE_O1_SOURCES} PROPERTIES
+            COMPILE_OPTIONS "-w;-ffp-contract=off;-O1;-g0")
+    endif()
 endif()
 """
 
@@ -1139,8 +1155,8 @@ def _build_where(stamp_path):
         return None
 
 
-def configure(tc, work, recomp, spu_inputs, log, rep, build_type):
-    proj = make_project(tc, work)
+def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False):
+    proj = make_project(tc, work, max_opt)
     build = os.path.join(work, "build-android")
     cfg = [tc.cmake(), "-S", proj, "-B", build, "-G", "Ninja",
            f"-DCMAKE_MAKE_PROGRAM={fwd(tc.ninja())}",
@@ -1173,7 +1189,7 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type):
     return build
 
 
-def compile_native(tc, work, build, jobs, log, rep, frac0, frac1):
+def compile_native(tc, work, build, jobs, log, rep, frac0, frac1, max_opt=False):
     """Compile with live progress and a time estimate from Ninja's [n/total] lines."""
     rep.stage(f"Compiling for Android ({jobs} at a time)")
     t0 = time.time()
@@ -1204,25 +1220,33 @@ def compile_native(tc, work, build, jobs, log, rep, frac0, frac1):
         on_line(line)
 
     o0_list = os.path.join(work, "o0_sources.txt")
+    o1_list = os.path.join(work, "o1_sources.txt")
 
-    def o0_now():
-        return set(open(o0_list).read().split("\n")) - {""} if os.path.exists(o0_list) else set()
+    def listed(path):
+        return set(open(path).read().split("\n")) - {""} if os.path.exists(path) else set()
 
-    # 1: everything; 2: what failed, fewer at once (memory); 3: what still fails, at -O0, one at a time.
-    plan = [(jobs, False)] + ([(max(1, jobs // 3), False)] if jobs > 1 else []) + [(1, True)]
-    for i, (j, o0) in enumerate(plan):
+    # 1: everything; 2: what failed, fewer at once (memory); then what still fails, one at a time
+    # with lighter settings: -O1 (maximum optimisation only), then -O0.
+    plan = ([(jobs, None)] + ([(max(1, jobs // 3), None)] if jobs > 1 else [])
+            + ([(1, "-O1")] if max_opt else []) + [(1, "-O0")])
+    for i, (j, lighter) in enumerate(plan):
         try:
             if i:
                 state["first"] = None
-                if o0:
+                if lighter:
                     names = sorted(failed)
                     if not names:
                         raise CellNativeError("the compiler failed on a file that is not game code; see build.log")
-                    with open(o0_list, "w") as f:
-                        f.write("\n".join(sorted(o0_now() | {fwd(os.path.join(recomp, n)) for n in names})) + "\n")
-                    rep.log(f"Building {', '.join(names)} with lighter compiler settings (-O0): the compiler "
-                            "crashes on them at the normal setting. Those parts of the game run a bit slower.")
-                    rep.stage("Compiling the last files with lighter settings")
+                    path = o1_list if lighter == "-O1" else o0_list
+                    with open(path, "w") as f:
+                        f.write("\n".join(sorted(listed(path) | {fwd(os.path.join(recomp, n)) for n in names})) + "\n")
+                    if lighter == "-O1":
+                        rep.log(f"Building {', '.join(names)} at the normal setting (-O1): the compiler crashes on "
+                                "them at maximum optimisation. Everything else keeps -O2.")
+                    else:
+                        rep.log(f"Building {', '.join(names)} with lighter compiler settings (-O0): the compiler "
+                                "crashes on them at the normal setting. Those parts of the game run a bit slower.")
+                    rep.stage(f"Compiling the last files with lighter settings ({lighter})")
                     run([tc.cmake(), "-S", os.path.join(work, "project"), "-B", build], rep, log=log, quiet=True)
                 else:
                     rep.stage(f"Compiling the rest, {j} at a time")
@@ -1487,7 +1511,7 @@ def _prepare(rep):
 
 
 def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jobs=None, no_spu=False,
-            title=None, build_type="Release", rep=None):
+            title=None, build_type="Release", rep=None, max_opt=False):
     """A game folder or .iso -> <Title> [ID].cnpack (and the phone app next to it)."""
     rep = rep or Reporter()
     tc = _prepare(rep)
@@ -1532,7 +1556,13 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
         rep.log(f"Compiling {safe} at a time instead of {jobs}: most files are up to "
                 f"{typical:.0f} MB and this PC has {host_ram_gb():.0f} GB of memory")
         jobs = safe
+    if max_opt:
+        # -O2 needs roughly twice the memory and time of -O1 per file.
+        jobs = max(1, jobs // 2)
+        rep.log(f"Maximum optimisation: all game code at -O2, {jobs} files at a time. This takes several "
+                "hours (switching back to the normal setting later recompiles everything again).")
     stats["jobs"] = jobs
+    stats["optimisation"] = "maximum" if max_opt else "normal"
 
     rep.stage("Preparing the build")
     spu_failed = os.path.join(work, "spu.failed")
@@ -1542,7 +1572,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     try:
         if no_spu or spu_known_bad:
             raise CellNativeError("no SPU")
-        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type)
+        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt)
         stats["spu"] = True
     except CellNativeError:
         if not no_spu and not spu_known_bad:
@@ -1553,9 +1583,9 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
             spu_report = os.path.join(work, "build-android", "generated_spu", "inventory.json")
             if os.path.exists(spu_report):
                 shutil.copy(spu_report, os.path.join(work, "spu_inventory.json"))
-        build = configure(tc, work, recomp, [], log, rep, build_type)
+        build = configure(tc, work, recomp, [], log, rep, build_type, max_opt)
         stats["spu"] = False
-    libmain, compile_s = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95)
+    libmain, compile_s = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95, max_opt)
     stats["compile_s"] = round(compile_s)
 
     out_dir = output_dir or default_output_dir()
@@ -1620,6 +1650,8 @@ def main(argv=None):
     b.add_argument("--no-spu", action="store_true", help="skip SPU programs")
     b.add_argument("--send", action="store_true", help="send the game and its pack to the USB-connected phone")
     b.add_argument("--build-type", default="Release", choices=["Release", "RelWithDebInfo"])
+    b.add_argument("--max-opt", action="store_true",
+                   help="maximum optimisation: all game code at -O2 (several hours; an overnight build)")
     t = sub.add_parser("test", parents=[common], help="build the built-in test title")
     t.add_argument("--send", action="store_true", help="send the test pack to the USB-connected phone")
     sub.add_parser("phone-app", parents=[common], help="write the CellNative phone app (.apk) to the output folder")
@@ -1643,7 +1675,7 @@ def main(argv=None):
         elif args.cmd == "build":
             pack, _, info = convert(args.game, elf=args.elf, rap=args.rap, disc_key=args.disc_key,
                                     output_dir=args.output_dir, jobs=args.jobs, no_spu=args.no_spu,
-                                    title=args.title, build_type=args.build_type)
+                                    title=args.title, build_type=args.build_type, max_opt=args.max_opt)
             if args.send:
                 send_to_phone(pack, info, Reporter())
         elif args.cmd == "test":

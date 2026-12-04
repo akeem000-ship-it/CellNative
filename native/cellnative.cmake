@@ -1,0 +1,31 @@
+# CellNative - included at the top of a copy of ps3recomp's templates/project.
+#
+# The converter rewrites the template's add_executable(${PROJECT_NAME} ...) to
+# cellnative_game_target(${PROJECT_NAME} ...). Off Android that is the same
+# executable as before; on Android the title becomes libmain.so, the library
+# SDLActivity loads, with the template's main() renamed and called from
+# android_entry.cpp's SDL_main.
+
+set(CELLNATIVE_NATIVE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
+function(cellnative_game_target name)
+    if(ANDROID)
+        add_library(${name} SHARED ${ARGN} "${CELLNATIVE_NATIVE_DIR}/android_entry.cpp"
+                                           "${CELLNATIVE_NATIVE_DIR}/apkfs.cpp")
+        set_target_properties(${name} PROPERTIES OUTPUT_NAME main)
+        set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/main.cpp" PROPERTIES
+            COMPILE_DEFINITIONS "main=cellnative_port_main")
+        target_link_libraries(${name} PRIVATE log android)
+        # Everything the title needs is inside libmain.so except libSDL2.so;
+        # an unresolved symbol must fail the build, not the app launch.
+        target_link_options(${name} PRIVATE "-Wl,--no-undefined" "-Wl,--wrap=exit" "-Wl,--wrap=_exit")
+        # The game's files are served from the APK (apkfs.cpp): every file call
+        # the runtime makes inside libmain.so goes through these first.
+        foreach(fn fopen fdopen open __open_2 close fileno fstat stat lstat access
+                   opendir readdir closedir rewinddir)
+            target_link_options(${name} PRIVATE "-Wl,--wrap=${fn}")
+        endforeach()
+    else()
+        add_executable(${name} ${ARGN})
+    endif()
+endfunction()

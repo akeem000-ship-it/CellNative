@@ -1,0 +1,57 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index f653303..7f9d7bf 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -71,7 +71,12 @@ namespace {
+         } catch (const std::exception& e) {
+             std::cerr << "lsfg-vk: An error occurred while trying to write the latest file, exiting:\n";
+             std::cerr << "- " << e.what() << '\n';
++#ifdef __ANDROID__
++            Config::activeConf.enable = false;   // CellNative: run the game without frame generation
++            return;
++#else
+             exit(EXIT_FAILURE);
++#endif
+         }
+ 
+         // load shaders
+@@ -80,7 +85,12 @@ namespace {
+         } catch (const std::exception& e) {
+             std::cerr << "lsfg-vk: An error occurred while trying to extract the shaders, exiting:\n";
+             std::cerr << "- " << e.what() << '\n';
++#ifdef __ANDROID__
++            Config::activeConf.enable = false;   // CellNative: run the game without frame generation
++            return;
++#else
+             exit(EXIT_FAILURE);
++#endif
+         }
+         std::cerr << "lsfg-vk: Shaders extracted successfully.\n";
+ 
+@@ -112,7 +122,12 @@ namespace {
+         } catch (const std::exception& e) {
+             std::cerr << "lsfg-vk: An error occurred while trying to parse the resolution, exiting:\n";
+             std::cerr << "- " << e.what() << '\n';
++#ifdef __ANDROID__
++            Config::activeConf.enable = false;   // CellNative: run the game without frame generation
++            return;
++#else
+             exit(EXIT_FAILURE);
++#endif
+         }
+ 
+         std::thread benchmark([width, height]() {
+@@ -121,7 +136,12 @@ namespace {
+             } catch (const std::exception& e) {
+                 std::cerr << "lsfg-vk: An error occurred during the benchmark:\n";
+                 std::cerr << "- " << e.what() << '\n';
+-                exit(EXIT_FAILURE);
++    #ifdef __ANDROID__
++            Config::activeConf.enable = false;   // CellNative: run the game without frame generation
++            return;
++#else
++            exit(EXIT_FAILURE);
++#endif
+             }
+         });
+         benchmark.detach();

@@ -1,0 +1,1043 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f0a6fcb..1757357 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -27,17 +27,26 @@ option(PS3RECOMP_BUILD_TESTS "Build unit tests" OFF)
+ # unlike ucontext it exists in every Apple process. It is Apple arm64 only
+ # because host_fiber_aarch64.S implements exactly that ABI.
+ set(_ps3_fiber_arm64 OFF)
++set(_ps3_fiber_default "ucontext")
++if(NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
++    # ELF AArch64 (Linux, Android). Android's libc has no ucontext routines at
++    # all, so there the register switch is the default, not an option.
++    set(_ps3_fiber_arm64 ON)
++    if(ANDROID)
++        set(_ps3_fiber_default "aarch64")
++    endif()
++endif()
+ if(APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
+    (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")))
+     set(_ps3_fiber_arm64 ON)
+ endif()
+-set(PS3RECOMP_FIBER_BACKEND "ucontext" CACHE STRING
+-    "cellFiber host context switch: ucontext (default) or aarch64 (Apple arm64)")
++set(PS3RECOMP_FIBER_BACKEND "${_ps3_fiber_default}" CACHE STRING
++    "cellFiber host context switch: ucontext (default) or aarch64 (arm64; default on Android)")
+ set_property(CACHE PS3RECOMP_FIBER_BACKEND PROPERTY STRINGS ucontext aarch64)
+ if(PS3RECOMP_FIBER_BACKEND STREQUAL "aarch64")
+     if(NOT _ps3_fiber_arm64)
+         message(FATAL_ERROR
+-            "PS3RECOMP_FIBER_BACKEND=aarch64 requires a single-arch Apple arm64 build "
++            "PS3RECOMP_FIBER_BACKEND=aarch64 requires an arm64 target (Linux/Android, or a single-arch Apple arm64 build) "
+             "(-DCMAKE_OSX_ARCHITECTURES=arm64): host_fiber_aarch64.S is that ABI only, "
+             "and a universal binary would need a second one.")
+     endif()
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ab241cf..b4609e3 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -789,6 +789,57 @@ static unsigned long long pad_now_ms(void)
+ #endif
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * Touch pad (on-screen controls of a phone front end)
++ *
++ * The front end calls ps3recomp_touch_pad_set() from its UI thread with the
++ * buttons and sticks of its overlay. Port 0 takes the union with whatever
++ * physical controller or keyboard is there, so a Bluetooth pad and the screen
++ * work together. Sticks: the touch stick wins while it is off center.
++ * -----------------------------------------------------------------------*/
++static volatile u32 s_touch_buttons;   /* CELL_PAD_CTRL_* */
++static volatile u32 s_touch_sticks = 0x80808080u;   /* lx | ly<<8 | rx<<16 | ry<<24 */
++static volatile int s_touch_used;
++
++void ps3recomp_touch_pad_set(unsigned buttons, unsigned lx, unsigned ly, unsigned rx, unsigned ry)
++{
++    __atomic_store_n(&s_touch_sticks, (u32)((lx & 255) | (ly & 255) << 8 | (rx & 255) << 16 | (ry & 255) << 24), __ATOMIC_RELAXED);
++    __atomic_store_n(&s_touch_buttons, (u32)(buttons & 0xFFFF), __ATOMIC_RELAXED);
++    if (!s_touch_used) { s_touch_used = 1; printf("[cellPad] on-screen controls active on port 0\n"); fflush(stdout); }
++}
++
++static u8 pad_touch_axis(u8 host, u8 touch)
++{
++    return (touch < 112 || touch > 144) ? touch : host;
++}
++
++static void pad_merge_touch(void)
++{
++    if (!s_touch_used) return;
++    PadHostState* hs = &s_host_state[0];
++    const u32 t = __atomic_load_n(&s_touch_buttons, __ATOMIC_RELAXED);
++    const u32 st = __atomic_load_n(&s_touch_sticks, __ATOMIC_RELAXED);
++    if (!hs->connected) {
++        memset(hs, 0, sizeof *hs);
++        hs->analog_lx = hs->analog_ly = hs->analog_rx = hs->analog_ry = 128;
++    }
++    hs->connected = 1;
++    hs->buttons |= (u16)t;
++    hs->analog_lx = pad_touch_axis(hs->analog_lx, (u8)st);
++    hs->analog_ly = pad_touch_axis(hs->analog_ly, (u8)(st >> 8));
++    hs->analog_rx = pad_touch_axis(hs->analog_rx, (u8)(st >> 16));
++    hs->analog_ry = pad_touch_axis(hs->analog_ry, (u8)(st >> 24));
++    if (t & CELL_PAD_CTRL_L2) hs->trigger_l2 = 255;
++    if (t & CELL_PAD_CTRL_R2) hs->trigger_r2 = 255;
++#define PAD_TOUCH_PRESS(f, b) if (t & (b)) hs->f = 255
++    PAD_TOUCH_PRESS(press_up, CELL_PAD_CTRL_UP);       PAD_TOUCH_PRESS(press_down, CELL_PAD_CTRL_DOWN);
++    PAD_TOUCH_PRESS(press_left, CELL_PAD_CTRL_LEFT);   PAD_TOUCH_PRESS(press_right, CELL_PAD_CTRL_RIGHT);
++    PAD_TOUCH_PRESS(press_triangle, CELL_PAD_CTRL_TRIANGLE); PAD_TOUCH_PRESS(press_circle, CELL_PAD_CTRL_CIRCLE);
++    PAD_TOUCH_PRESS(press_cross, CELL_PAD_CTRL_CROSS); PAD_TOUCH_PRESS(press_square, CELL_PAD_CTRL_SQUARE);
++    PAD_TOUCH_PRESS(press_l1, CELL_PAD_CTRL_L1);       PAD_TOUCH_PRESS(press_r1, CELL_PAD_CTRL_R1);
++#undef PAD_TOUCH_PRESS
++}
++
+ static void pad_poll_backend(void)
+ {
+     static unsigned long long s_last_ms = 0;
+@@ -807,6 +858,7 @@ static void pad_poll_backend(void)
+     pad_poll_sdl2();
+ #endif
+     if (!s_host_state[0].connected) pad_poll_keyboard();
++    pad_merge_touch();
+     pad_track_assign();
+     pad_unlock();
+ }
+diff --git a/libs/input/tests/test_pad_keyboard.c b/libs/input/tests/test_pad_keyboard.c
+index ca65aa3..2fb524e 100644
+--- a/libs/input/tests/test_pad_keyboard.c
++++ b/libs/input/tests/test_pad_keyboard.c
+@@ -138,6 +138,21 @@ int main(void)
+     s_focus = 1;
+     assert(D2() == CROSS);
+ 
++    /* On-screen controls (ps3recomp_touch_pad_set) add to the keyboard, and
++     * still work with the window unfocused; the touch stick wins off centre. */
++    keys(SDL_SCANCODE_Z, 0, 0);
++    ps3recomp_touch_pad_set(CELL_PAD_CTRL_START | CELL_PAD_CTRL_CIRCLE, 128, 128, 128, 128);
++    assert(D1() == START && D2() == (CROSS | CIRCLE));
++    s_focus = 0;
++    assert(D1() == START && D2() == CIRCLE);
++    ps3recomp_touch_pad_set(0, 10, 250, 128, 128);
++    assert(D1() == 0 && D2() == 0);
++    assert(data_word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X) == 10);
++    assert(data_word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y) == 250);
++    ps3recomp_touch_pad_set(0, 128, 128, 128, 128);
++    assert(data_word(CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X) == 128);
++    s_focus = 1;
++
+     assert(cellPadEnd() == CELL_OK);
+     printf("test_pad_keyboard: ok\n");
+     return 0;
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 6f32585..f94ed0a 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -76,6 +76,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <time.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -614,8 +615,48 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
+     return r;
+ }
+ 
++/* Frame-rate cap (PS3RECOMP_FPS_CAP=<fps>, 0 or unset: off). A phone runs
++ * cooler and steadier at a fixed 30 than bouncing between 30 and 60; the cap
++ * holds each present until its slot on an even clock. */
++/* Frame-rate cap: PS3RECOMP_FPS_CAP at start, changeable while running (host app menu). */
++static volatile double s_fps_cap_interval = -1.0;
++
++void ps3recomp_vk_set_fps_cap(double fps)
++{
++    s_fps_cap_interval = fps >= 1.0 ? 1.0 / fps : 0.0;
++}
++
++static void vk_fps_cap_wait(void)
++{
++#ifdef _WIN32
++    return;     /* Windows titles present through D3D12; Vulkan there is opt-in and uncapped */
++#else
++    static double next = 0.0;
++    double interval = s_fps_cap_interval;
++    if (interval < 0.0) {
++        const char* e = getenv("PS3RECOMP_FPS_CAP");
++        const double fps = e ? atof(e) : 0.0;
++        interval = fps >= 1.0 ? 1.0 / fps : 0.0;
++        s_fps_cap_interval = interval;
++    }
++    if (interval <= 0.0) { next = 0.0; return; }
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    double now = (double)ts.tv_sec + ts.tv_nsec * 1e-9;
++    if (next > now) {
++        const double d = next - now;
++        struct timespec w = { (time_t)d, (long)((d - (double)(time_t)d) * 1e9) };
++        nanosleep(&w, NULL);
++        now = next;
++    }
++    /* stay on the grid; after a long stall restart it instead of rushing to catch up */
++    next = (next > 0.0 && now - next < interval) ? next + interval : now + interval;
++#endif
++}
++
+ static VkResult vk_queue_present(const VkPresentInfoKHR* pi)
+ {
++    vk_fps_cap_wait();
+     pthread_mutex_lock(&s_vk.queue_mu);
+     const VkResult r = pvkQueuePresentKHR(s_vk.queue, pi);
+     pthread_mutex_unlock(&s_vk.queue_mu);
+@@ -4678,7 +4719,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+         ci.enabledExtensionCount   = s_vk.inst_ext_count;
+         ci.ppEnabledExtensionNames = s_vk.inst_exts;
+     }
+-    VkResult ir = pvkCreateInstance(&ci, NULL, &s_vk.instance);
++    /* Frame generation: an app that ships a Vulkan layer in its own native-library folder
++     * (Android) or names it on the loader path can ask for it here, e.g. Lossless Scaling's
++     * VK_LAYER_LS_frame_generation. Without the layer the game starts as usual. */
++    const char* fg_layer = getenv("PS3RECOMP_VK_LAYER");
++    VkResult ir = VK_ERROR_LAYER_NOT_PRESENT;
++    if (fg_layer && *fg_layer && s_vk.windowed) {
++        ci.enabledLayerCount = 1;
++        ci.ppEnabledLayerNames = &fg_layer;
++        ir = pvkCreateInstance(&ci, NULL, &s_vk.instance);
++        VK_LOG("layer %s: %s (VkResult %d)\n", fg_layer, ir == VK_SUCCESS ? "on" : "could not be loaded", (int)ir);
++        if (ir != VK_SUCCESS) { ci.enabledLayerCount = 0; ci.ppEnabledLayerNames = NULL; }
++    }
++    if (ir != VK_SUCCESS)
++        ir = pvkCreateInstance(&ci, NULL, &s_vk.instance);
+     if (ir != VK_SUCCESS && s_vk.windowed) {
+         vk_window_drop("vkCreateInstance with the surface extensions failed");
+         ci.enabledExtensionCount = 0;
+diff --git a/runtime/platform/host_fiber_aarch64.S b/runtime/platform/host_fiber_aarch64.S
+index 1685d14..9a29bd2 100644
+--- a/runtime/platform/host_fiber_aarch64.S
++++ b/runtime/platform/host_fiber_aarch64.S
+@@ -1,19 +1,31 @@
+-// Apple AArch64, AAPCS64 2026Q3 6.1: x19-x29, SP, low v8-v15.
++// AArch64 (Apple Mach-O and ELF: Linux/Android), AAPCS64 2026Q3 6.1:
++// x19-x29, SP, low v8-v15.
+ // Opt-in: macOS still defaults to ucontext, which has no raw register record.
+ // x18 is reserved. FPCR is global, FPSR caller-saved. Only the context record
+ // is written, preserving both red zones. SME/MTE stacks are not qualified.
+ #include "host_fiber_ctx.h"
+-#if !defined(__APPLE__) || !defined(__aarch64__)
+-#error "host_fiber_aarch64.S implements the Apple AArch64 ABI only"
++#if !defined(__aarch64__)
++#error "host_fiber_aarch64.S is AArch64 only"
++#endif
++// Mach-O prefixes C symbols with '_' and spells hidden visibility
++// .private_extern; ELF does neither. x18 is reserved on both Apple and
++// Android (the shadow call stack), and this file never touches it.
++#if defined(__APPLE__)
++#define HF_SYM(n) _##n
++#define HF_FUNC(n) .globl HF_SYM(n) %% .private_extern HF_SYM(n)
++#define HF_END(n)
++#else
++#define HF_SYM(n) n
++#define HF_FUNC(n) .globl n ; .hidden n ; .type n, %function
++#define HF_END(n) .size n, .-n
+ #endif
+ #if defined(__arm64e__)
+ #error "arm64e pointer-authenticated returns are not qualified"
+ #endif
+ .text
+ .p2align 4
+-.globl _ps3_host_ctx_switch
+-.private_extern _ps3_host_ctx_switch
+-_ps3_host_ctx_switch:
++HF_FUNC(ps3_host_ctx_switch)
++HF_SYM(ps3_host_ctx_switch):
+ .cfi_startproc
+     stp x19, x20, [x0, #HOST_CTX_X19]
+     stp x21, x22, [x0, #HOST_CTX_X21]
+@@ -41,15 +53,19 @@ _ps3_host_ctx_switch:
+     mov sp, x9
+     ret
+ .cfi_endproc
++HF_END(ps3_host_ctx_switch)
+ 
+ // New contexts have x19=f and x29 pointing at a zero frame record.
+ .p2align 2
+-.globl _ps3_host_fiber_trampoline
+-.private_extern _ps3_host_fiber_trampoline
+-_ps3_host_fiber_trampoline:
++HF_FUNC(ps3_host_fiber_trampoline)
++HF_SYM(ps3_host_fiber_trampoline):
+ .cfi_startproc
+ .cfi_undefined x30
+     mov x0, x19
+-    bl _ps3_host_fiber_start
++    bl HF_SYM(ps3_host_fiber_start)
+     brk #0xf1be
+ .cfi_endproc
++HF_END(ps3_host_fiber_trampoline)
++#if defined(__ELF__)
++.section .note.GNU-stack,"",%progbits
++#endif
+diff --git a/runtime/platform/win32_compat.c b/runtime/platform/win32_compat.c
+index de3a1ce..6032b67 100644
+--- a/runtime/platform/win32_compat.c
++++ b/runtime/platform/win32_compat.c
+@@ -55,6 +55,7 @@
+ #  include <mach/thread_act.h>
+ #  include <pthread/qos.h>
+ #else
++#  include <sched.h>
+ #  include <semaphore.h>
+ #  include <ucontext.h>
+ #endif
+@@ -459,7 +460,12 @@ static void apply_affinity(pthread_t pt, DWORD_PTR mask)
+     cpu_set_t set; CPU_ZERO(&set);
+     for (unsigned i = 0; i < 8 * sizeof mask && i < CPU_SETSIZE; i++)
+         if (mask & ((DWORD_PTR)1 << i)) CPU_SET(i, &set);
++#  if defined(__ANDROID__)
++    /* Bionic has no pthread_setaffinity_np; set it on the kernel tid. */
++    sched_setaffinity(pthread_gettid_np(pt), sizeof set, &set);
++#  else
+     pthread_setaffinity_np(pt, sizeof set, &set);
++#  endif
+ #else
+     /* Apple Silicon has no thread affinity; QoS (above) is the lever there. */
+     (void)pt; (void)mask;
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 341b710..770864b 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -3357,6 +3357,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
+         logged++;
+     }
+ }
++extern "C" int64_t sys_memory_get_user_memory_size(ppu_context* ctx);   /* runtime/syscalls/sys_memory.c */
++
+ 
+ /* The real lv2 syscall table (runtime/syscalls/lv2_register.c). */
+ extern "C" int lv2_try_syscall(ppu_context* ctx);
+@@ -3463,10 +3465,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+     switch (num) {
+     case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
+                    * info = { u32 total_user_memory; u32 available_user_memory } */
+-        uint32_t info = (uint32_t)ctx->gpr[3];
+-        if (info) { vm_write32(info + 0, 0x10000000u);   /* 256 MB total */
+-                    vm_write32(info + 4, 0x0C000000u); } /* 192 MB available */
+-        ctx->gpr[3] = 0;
++        /* Answer from the allocator's own books (213 MB total, minus what is
++         * allocated). A fixed "192 MB available" made titles that size one
++         * big heap from it (EA's MemoryFramework in SSX: available - 5 MB)
++         * ask for more than was left, and assert. */
++        ctx->gpr[3] = (uint64_t)sys_memory_get_user_memory_size(ctx);
+         return;
+     }
+     case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 623f285..103cc47 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -984,6 +984,106 @@ static int channel_is_mfc(uint32_t ch)
+     }
+ }
+ 
++/* ===========================================================================
++ * Idle-poll back-off
++ *
++ * A PS3 job kernel waits for work by re-reading its queues in a tight loop:
++ * free on real hardware, where each SPU is a core of its own, but on a host
++ * every polling SPU thread burns a whole CPU core. SSX's kernel (six of them)
++ * cycles GETs over three different queue words, so the same-transfer watchdog
++ * in mfc_do_transfer never sees a repeat, and six cores went to polling while
++ * the PPU threads that produce the work fought over the rest.
++ *
++ * Rule: a run of small reads (GET/GETLLAR of at most 256 bytes) that bring
++ * back exactly what the same (EA, LSA) brought back last time, with no write
++ * (PUT, PUTLLC, ...) in between, is a wait. After SPU_IDLE_POLLS (default 128)
++ * such reads arriving quickly (under 20 us apart on average -- a job doing
++ * real work between two reads of a flag is not throttled), the thread yields
++ * for 200 us and then naps 20 us, doubling to SPU_IDLE_MAX_US (default 200)
++ * per poll. Any changed data, larger read or write ends the wait at once, so
++ * a job is picked up at most one nap late. SPU_IDLE_BACKOFF=0 turns it off.
++ * ===========================================================================*/
++typedef struct {
++    uint64_t key[8], hash[8];
++    uint32_t next, idle;
++    unsigned long long run_start_us, wait_start_us;
++    uint32_t nap_us;
++} spu_idle_state;
++
++static uint64_t spu_idle_hash(const uint8_t* p, uint32_t n)
++{
++    uint64_t h = 1469598103934665603ull;
++    for (uint32_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
++    return h ^ n;
++}
++
++static unsigned long long spu_idle_now_us(void)
++{
++#ifdef _WIN32
++    LARGE_INTEGER f, c;
++    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
++    return (unsigned long long)(c.QuadPart / (f.QuadPart / 1000000));
++#else
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (unsigned long long)ts.tv_sec * 1000000ull + (unsigned long long)ts.tv_nsec / 1000u;
++#endif
++}
++
++static void spu_idle_nap(uint32_t us)
++{
++#ifdef _WIN32
++    if (us >= 1000) Sleep(us / 1000); else SwitchToThread();
++#else
++    struct timespec ts = { 0, (long)us * 1000L };
++    nanosleep(&ts, NULL);
++#endif
++}
++
++static void spu_idle_after_cmd(spu_context* ctx, uint32_t cmd)
++{
++    static int s_on = -1;
++    static uint32_t s_polls, s_max_us;
++    if (s_on < 0) {
++        const char* e = getenv("SPU_IDLE_BACKOFF");
++        s_on = (e && e[0] == '0') ? 0 : 1;
++        e = getenv("SPU_IDLE_POLLS");   s_polls = e ? (uint32_t)strtoul(e, 0, 0) : 128u;
++        e = getenv("SPU_IDLE_MAX_US");  s_max_us = e ? (uint32_t)strtoul(e, 0, 0) : 200u;
++        if (s_on) { fprintf(stderr, "[spu] idle-poll back-off on (%u polls, naps up to %u us)\n", s_polls, s_max_us); fflush(stderr); }
++    }
++    if (!s_on) return;
++    static SPU_THREAD_LOCAL spu_idle_state t;
++    const uint32_t c = cmd & 0xFF;
++    const int atomic_get = (c == MFC_GETLLAR_CMD);
++    const uint32_t size = atomic_get ? MFC_ATOMIC_LINE : ctx->mfc_size;
++    const int small_get = atomic_get || (mfc_is_get(c) && !mfc_is_list(c) && size > 0 && size <= 256);
++    if (!small_get) {                     /* a write, a list or a big read: work is happening */
++        t.idle = 0; t.wait_start_us = 0; t.nap_us = 0;
++        return;
++    }
++    const uint32_t lsa = (atomic_get ? (ctx->mfc_lsa & ~(MFC_ATOMIC_LINE - 1)) : ctx->mfc_lsa) & SPU_LS_MASK;
++    if (lsa + size > SPU_LS_SIZE) return;
++    const uint64_t key = ((uint64_t)ctx->mfc_eal << 32) | ((uint64_t)lsa << 4) | (atomic_get ? 1u : 0u);
++    const uint64_t h = spu_idle_hash(ctx->ls + lsa, size);
++    int same = 0;
++    for (int i = 0; i < 8; i++)
++        if (t.key[i] == key) { same = (t.hash[i] == h); t.hash[i] = h; goto found; }
++    t.key[t.next] = key; t.hash[t.next] = h; t.next = (t.next + 1) & 7;
++found:
++    if (!same) { t.idle = 0; t.wait_start_us = 0; t.nap_us = 0; return; }
++    if (t.idle++ == 0) t.run_start_us = spu_idle_now_us();
++    if (t.idle < s_polls) return;
++    const unsigned long long now = spu_idle_now_us();
++    if (!t.wait_start_us) {
++        /* The whole run of unchanged reads came in fast: a poll loop, not a busy job. */
++        if (now - t.run_start_us > (unsigned long long)s_polls * 20u) { t.idle = 0; return; }
++        t.wait_start_us = now;
++    }
++    if (now - t.wait_start_us < 200u) { sched_yield(); return; }
++    t.nap_us = t.nap_us ? (t.nap_us * 2 > s_max_us ? s_max_us : t.nap_us * 2) : 20u;
++    spu_idle_nap(t.nap_us);
++}
++
+ /* ===========================================================================
+  * Channel write
+  * ===========================================================================*/
+@@ -1018,9 +1118,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+     if (channel_is_mfc(channel)) {
+         /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
+          * not the plain GET/PUT the DMA engine would do. */
+-        if (channel == MFC_Cmd && spu_mfc_atomic(ctx, v))
++        if (channel == MFC_Cmd && spu_mfc_atomic(ctx, v)) {
++            spu_idle_after_cmd(ctx, v);
+             return;
++        }
+         mfc_channel_write(mfc_for(ctx), ctx, channel, v);
++        if (channel == MFC_Cmd) spu_idle_after_cmd(ctx, v);
+         /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
+          * DMA completes synchronously, so the instant the program arms tag
+          * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
+diff --git a/runtime/spu/tests/test_spu_idle_backoff.c b/runtime/spu/tests/test_spu_idle_backoff.c
+new file mode 100644
+index 0000000..d05e3e1
+--- /dev/null
++++ b/runtime/spu/tests/test_spu_idle_backoff.c
+@@ -0,0 +1,116 @@
++/* The idle-poll back-off in spu_wrch (spu_channels.c), driven like SSX's job
++ * kernel: small GETs cycling over three queue words that never change.
++ *
++ *   ./fixture         polling naps; a change, a write or real work does not
++ *
++ * tools/test_spu_idle_backoff.py builds and runs it, also with SPU_IDLE_BACKOFF=0. */
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++static uint8_t guest[1u << 20];
++uint8_t* vm_base = guest;
++uint32_t ppu_vm_size;
++#include "../spu_channels.c"
++
++unsigned long long ps3_ms_now(void)
++{
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (unsigned long long)ts.tv_sec * 1000ull + (unsigned long long)ts.tv_nsec / 1000000u;
++}
++
++static spu_context spu;
++
++static double host_ms(void)
++{
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
++}
++static void wr(uint32_t ch, uint32_t v) { u128 x; memset(&x, 0, sizeof x); x._u32[0] = v; spu_wrch(&spu, ch, x); }
++static void dma(uint32_t cmd, uint32_t ea, uint32_t lsa, uint32_t size)
++{
++    wr(MFC_LSA, lsa); wr(MFC_EAL, ea); wr(MFC_Size, size); wr(MFC_TagID, 1); wr(MFC_Cmd, cmd);
++}
++/* One pass of the kernel's wait loop: three queue words, each its own 128-byte GET. */
++static void poll_once(void)
++{
++    dma(0x40, 0x10000, 0x3EE00, 128);
++    dma(0x40, 0x10080, 0x3EE80, 128);
++    dma(0x40, 0x10100, 0x3EF00, 128);
++}
++
++int main(int argc, char** argv)
++{
++    const int off = argc > 1 && !strcmp(argv[1], "off");
++    spu_context_init(&spu, 0);
++    spu.image_id = 7;
++
++    /* 1. Waiting: 1000 passes over unchanged words. Unthrottled that is well under a
++     *    few ms; with the back-off the thread naps (up to 200 us a poll). */
++    double t0 = host_ms();
++    for (int i = 0; i < 1000; i++) poll_once();
++    const double wait_ms = host_ms() - t0;
++    printf("waiting: %.1f ms for 3000 unchanged polls\n", wait_ms);
++    if (off) assert(wait_ms < 100);
++    else assert(wait_ms > 100);
++
++    /* 2. Work arrives: the next poll sees changed data and the following ones run
++     *    at full speed again (the nap state is reset). */
++    guest[0x10080] ^= 1;
++    t0 = host_ms();
++    for (int i = 0; i < 20; i++) { poll_once(); guest[0x10080] ^= 1; }
++    const double busy_ms = host_ms() - t0;
++    printf("changing data: %.2f ms for 60 polls\n", busy_ms);
++    assert(busy_ms < 20);
++
++    /* 3. A job that reads an unchanged flag but writes results between reads is
++     *    working, not waiting: never throttled. */
++    t0 = host_ms();
++    for (int i = 0; i < 2000; i++) { dma(0x40, 0x10000, 0x3EE00, 128); dma(0x20, 0x20000, 0x1000, 64); }
++    const double work_ms = host_ms() - t0;
++    printf("read+write: %.1f ms for 2000 rounds\n", work_ms);
++    assert(work_ms < 100);
++
++    /* 4. A job doing real computation between reads of an unchanged flag (30 us
++     *    apart here) is not a poll loop either. */
++    t0 = host_ms();
++    for (int i = 0; i < 300; i++) {
++        dma(0x40, 0x10000, 0x3EE00, 128);
++        const double s = host_ms(); while (host_ms() - s < 0.03) { }
++    }
++    const double compute_ms = host_ms() - t0;
++    printf("slow reads: %.1f ms for 300 reads 30 us apart\n", compute_ms);
++    assert(compute_ms < 300 * 0.03 + 30);
++
++    spu_mfc_release(&spu);
++    puts(off ? "PASS: SPU_IDLE_BACKOFF=0 leaves polling at full speed"
++             : "PASS: idle polling naps; changed data, writes and real work run at full speed");
++    return 0;
++}
++
++void ppu_resv_break_store(uint64_t ea)                 { (void)ea; }
++void ps3_ww_report_inline(uint32_t a, uint64_t v, int w)
++{
++    (void)a; (void)v; (void)w;
++}
++uint32_t g_ww_lo = 0xFFFFFFFFu, g_ww_hi = 0;
++int      g_resv_store_active = 0;
++uint32_t g_barrier_sync_watch = 0;
++
++void (*g_spurs_kernel_hook)(uint32_t) = 0;
++uint32_t g_ydkj_spurs_ctx_ea = 0;
++uint32_t g_ydkj_real_spurs_ea = 0;
++uint32_t g_ydkj_real_taskset_ea = 0;
++uint32_t g_ydkj_real_taskid = 0;
++void spurs_ef_set_from_spu(uint32_t ea, uint16_t bits) { (void)ea; (void)bits; }
++void ydkj_wake_all_event_flags(void)                   { }
++void spurs_pm_build_context(spu_context* c, uint32_t a, uint32_t b, uint32_t d)
++{
++    (void)c; (void)a; (void)b; (void)d;
++}
++
++/* Loader diagnostics and worker publication are outside this fixture. */
++uint32_t g_spu_image_src_ea, g_spu_image_ls_start, g_spu_image_span;
++void spu_thread_publish_ctx(uint32_t tid, void* ctx) { (void)tid; (void)ctx; }
+diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
+index 6879b0e..a7ff30a 100644
+--- a/runtime/syscalls/lv2_register.c
++++ b/runtime/syscalls/lv2_register.c
+@@ -654,6 +654,10 @@ static int64_t sys_spu_thread_initialize_handler(ppu_context* ctx)
+         fflush(stderr);
+     }
+ 
++    /* thread_num is the thread's SPU number, not a position below the group's
++     * size: SSX makes six one-thread groups and gives their threads numbers
++     * 0..5. lv2 (and RPCS3) start every initialized thread of a group whatever
++     * its number, so the group loops walk all eight slots. */
+     if (thread_num < 8)
+         g->thread_indices[thread_num] = (uint32_t)(t - s_spu_threads);
+ 
+@@ -976,7 +980,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
+     /* Starting a group whose thread is still running is ESTAT. For a lifted
+      * thread it would run spu_lifted_thread_setup over the live context and
+      * spawn a second host thread on it. */
+-    for (uint32_t i = 0; i < g->num_threads && i < 8; i++) {
++    for (uint32_t i = 0; i < 8; i++) {   /* every slot: spu_num need not be < num (see thread_initialize) */
+         uint32_t idx = g->thread_indices[i];
+         if (idx < MAX_SPU_THREADS && s_spu_threads[idx].in_use &&
+             *(volatile int*)&s_spu_threads[idx].running && s_spu_threads[idx].sctx) {
+@@ -1045,7 +1049,7 @@ static int64_t sys_spu_thread_group_start_handler(ppu_context* ctx)
+     int spawned = 0;
+     int instant = 0;
+     int nofb    = 0;   /* subset of `instant` that had no fallback at all */
+-    for (uint32_t i = 0; i < g->num_threads && i < 8; i++) {
++    for (uint32_t i = 0; i < 8; i++) {   /* every slot: spu_num need not be < num (see thread_initialize) */
+         uint32_t idx = g->thread_indices[i];
+         if (idx >= MAX_SPU_THREADS) continue;
+         spu_thread_t* t = &s_spu_threads[idx];
+@@ -1280,7 +1284,7 @@ static int64_t sys_spu_thread_group_join_handler(ppu_context* ctx)
+      * back results. */
+     if (g->state == SPU_GROUP_STATE_RUNNING) {
+         int32_t worst = 0;
+-        for (int i = 0; i < 8 && i < (int)g->num_threads; i++) {
++        for (int i = 0; i < 8; i++) {   /* every slot: spu_num need not be < num */
+             uint32_t idx = g->thread_indices[i];
+             if (idx >= MAX_SPU_THREADS) continue;
+             spu_thread_t* t = &s_spu_threads[idx];
+@@ -1371,7 +1375,7 @@ static int64_t sys_spu_thread_group_destroy_handler(ppu_context* ctx)
+         const uint64_t t0 = GetTickCount64();   /* wall time: Sleep(1) can be a 15.6 ms tick */
+         for (;;) {
+             busy = 0;
+-            for (int i = 0; i < 8 && i < (int)g->num_threads; i++) {
++            for (int i = 0; i < 8; i++) {   /* every slot: spu_num need not be < num */
+                 uint32_t idx = g->thread_indices[i];
+                 if (idx < MAX_SPU_THREADS && s_spu_threads[idx].in_use &&
+                     *(volatile int*)&s_spu_threads[idx].running &&
+@@ -1388,7 +1392,7 @@ static int64_t sys_spu_thread_group_destroy_handler(ppu_context* ctx)
+             ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EBUSY;
+             return (int64_t)ctx->gpr[3];
+         }
+-        for (int i = 0; i < 8 && i < (int)g->num_threads; i++) {
++        for (int i = 0; i < 8; i++) {   /* every slot: spu_num need not be < num */
+             uint32_t idx = g->thread_indices[i];
+             if (idx < MAX_SPU_THREADS) {
+                 spu_thread_t* t = &s_spu_threads[idx];
+diff --git a/runtime/syscalls/sys_memory.c b/runtime/syscalls/sys_memory.c
+index 3f4ffcd..d5ca22d 100644
+--- a/runtime/syscalls/sys_memory.c
++++ b/runtime/syscalls/sys_memory.c
+@@ -117,14 +117,23 @@ static int64_t memory_allocate(uint64_t requested, uint32_t flags, uint32_t cid,
+     sys_mem_container_info* ct = cid ? &g_sys_mem_containers[cid - 1] : NULL;
+     if (ct ? size > ct->total_size - ct->used_size
+            : size > SYS_MEM_USER_TOTAL - s_total_allocated) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++        const uint32_t used = ct ? ct->used_size : s_total_allocated;
++        const uint32_t total = ct ? ct->total_size : (uint32_t)SYS_MEM_USER_TOTAL;
++        bump_unlock();
++        fprintf(stderr, "[sys_memory] allocate(size=0x%X, flags=0x%X, cid=%u) -> ENOMEM "
++                "(pool: 0x%X of 0x%X used)\n", size, flags, cid, used, total);
++        return (int64_t)(int32_t)CELL_ENOMEM;
+     }
+     int slot = -1;
+     for (int i = 0; i < SYS_MEMORY_ALLOC_MAX; ++i)
+         if (!g_sys_mem_allocs[i].active) { slot = i; break; }
+     uint32_t addr = slot < 0 ? 0 : user_address(size, alignment);
+     if (!addr || vm_commit(addr, size) != CELL_OK) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++        bump_unlock();
++        fprintf(stderr, "[sys_memory] allocate(size=0x%X, flags=0x%X, cid=%u) -> ENOMEM (%s)\n", size, flags,
++                cid, slot < 0 ? "allocation table full" : !addr ? "no free guest address range"
++                                                           : "host could not commit the pages");
++        return (int64_t)(int32_t)CELL_ENOMEM;
+     }
+     memset(vm_to_host(addr), 0, size);
+     sys_mem_alloc_info* a = &g_sys_mem_allocs[slot];
+@@ -199,10 +208,10 @@ int64_t sys_memory_get_user_memory_size(ppu_context* ctx)
+ {
+     uint32_t out_addr = LV2_ARG_PTR(ctx, 0);
+ 
+-    fprintf(stderr, "[sys_memory] get_user_memory_size()\n");
+     if (out_addr != 0) {
+         uint32_t total = SYS_MEM_USER_TOTAL;
+         uint32_t avail = total - s_total_allocated;
++        fprintf(stderr, "[sys_memory] get_user_memory_size() -> total 0x%X, available 0x%X\n", total, avail);
+         write_be32(out_addr + 0, total);
+         write_be32(out_addr + 4, avail);
+     }
+@@ -277,7 +286,7 @@ int64_t sys_memory_container_create(ppu_context* ctx)
+         bump_unlock(); return (int64_t)(int32_t)CELL_EAGAIN;
+     }
+     if (size > SYS_MEM_USER_TOTAL - s_total_allocated) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++        bump_unlock(); { fprintf(stderr, "[sys_memory] ENOMEM at sys_memory.c:289 (%s)\n", __func__); return (int64_t)(int32_t)CELL_ENOMEM; }
+     }
+ 
+     sys_mem_container_info* c = &g_sys_mem_containers[slot];
+@@ -424,7 +433,7 @@ int64_t sys_mmapper_allocate_address(ppu_context* ctx)
+         r->start = r->next = addr; r->end = s_mapper_bump_ptr;
+     }
+     bump_unlock();
+-    if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
++    if (!addr) { fprintf(stderr, "[sys_memory] ENOMEM at sys_memory.c:436 (%s)\n", __func__); return (int64_t)(int32_t)CELL_ENOMEM; }
+     if (out) write_be32(out, addr);
+     return CELL_OK;
+ }
+@@ -451,7 +460,7 @@ int64_t sys_mmapper_search_map_address(uint32_t start, uint32_t size, uint32_t*
+     addr = (addr + 0xFFFFFu) & ~0xFFFFFull;
+     uint64_t end = (addr + size + 0xFFFFFu) & ~0xFFFFFull;
+     if (end > found->end || vm_commit((uint32_t)addr, size) != CELL_OK) {
+-        bump_unlock(); return (int64_t)(int32_t)CELL_ENOMEM;
++        bump_unlock(); { fprintf(stderr, "[sys_memory] ENOMEM at sys_memory.c:463 (%s)\n", __func__); return (int64_t)(int32_t)CELL_ENOMEM; }
+     }
+     found->next = (uint32_t)end;
+     *out = (uint32_t)addr;
+@@ -540,7 +549,7 @@ int64_t sys_mmapper_allocate_memory(ppu_context* ctx)
+     bump_lock();
+     uint32_t addr = mapper_address(size, VM_PAGE_SIZE);
+     bump_unlock();
+-    if (!addr) return (int64_t)(int32_t)CELL_ENOMEM;
++    if (!addr) { fprintf(stderr, "[sys_memory] ENOMEM at sys_memory.c:552 (%s)\n", __func__); return (int64_t)(int32_t)CELL_ENOMEM; }
+ 
+     if (addr_out != 0)
+         write_be32(addr_out, addr);
+diff --git a/tests/host_fiber/abi_probe.S b/tests/host_fiber/abi_probe.S
+index 4520579..7bcd000 100644
+--- a/tests/host_fiber/abi_probe.S
++++ b/tests/host_fiber/abi_probe.S
+@@ -1,10 +1,20 @@
+ // Two-sided ABI probe: no C prologue runs on either side, so a switch that
+ // drops a register fails here instead of hiding in a caller's save area.
+ #include "host_fiber_ctx.h"
++// Mach-O prefixes C symbols with '_' and has its own page-offset syntax.
++#if defined(__APPLE__)
++#define S(n) _##n
++#define PAGE(s) s@PAGE
++#define PAGEOFF(s) s@PAGEOFF
++#else
++#define S(n) n
++#define PAGE(s) s
++#define PAGEOFF(s) :lo12:s
++#endif
+ .text
+ .macro address reg, symbol
+-    adrp \reg, \symbol@PAGE
+-    add \reg, \reg, \symbol@PAGEOFF
++    adrp \reg, PAGE(\symbol)
++    add \reg, \reg, PAGEOFF(\symbol)
+ .endm
+ .macro save base
+     stp x19, x20, [\base, #HOST_CTX_X19]
+@@ -32,34 +42,34 @@
+     ldp d12, d13, [\base, #HOST_CTX_D12]
+     ldp d14, d15, [\base, #HOST_CTX_D14]
+ .endm
+-.globl _hf_abi_run
+-_hf_abi_run:
++.globl S(hf_abi_run)
++S(hf_abi_run):
+     sub sp, sp, #HOST_CTX_SIZE
+     mov x9, sp
+     save x9
+     // A broken switch can return on the peer stack. Keep the way home so the
+     // epilogue still reaches the C checks, which then fail by name.
+-    address x10, _hf_abi_home
++    address x10, S(hf_abi_home)
+     str x9, [x10]
+-    address x9, _hf_abi_a
++    address x9, S(hf_abi_a)
+     mov x10, sp
+     str x10, [x9, #HOST_CTX_SP]
+     load x9
+-    address x0, _hf_abi_runner
+-    address x1, _hf_abi_peer
+-    bl _ps3_host_ctx_switch
+-    address x9, _hf_abi_got_a
++    address x0, S(hf_abi_runner)
++    address x1, S(hf_abi_peer)
++    bl S(ps3_host_ctx_switch)
++    address x9, S(hf_abi_got_a)
+     save x9
+-    address x9, _hf_abi_c
++    address x9, S(hf_abi_c)
+     mov x10, sp
+     str x10, [x9, #HOST_CTX_SP]
+     load x9
+-    address x0, _hf_abi_runner2
+-    address x1, _hf_abi_peer
+-    bl _ps3_host_ctx_switch
+-    address x9, _hf_abi_got_c
++    address x0, S(hf_abi_runner2)
++    address x1, S(hf_abi_peer)
++    bl S(ps3_host_ctx_switch)
++    address x9, S(hf_abi_got_c)
+     save x9
+-    address x9, _hf_abi_home
++    address x9, S(hf_abi_home)
+     ldr x9, [x9]
+     mov sp, x9
+     load x9
+@@ -68,16 +78,19 @@ _hf_abi_run:
+     ret
+ 
+ // No C prologue on either side can save a missing register restoration.
+-.globl _hf_abi_peer_entry
+-_hf_abi_peer_entry:
+-    address x9, _hf_abi_b
++.globl S(hf_abi_peer_entry)
++S(hf_abi_peer_entry):
++    address x9, S(hf_abi_b)
+     load x9
+-    address x0, _hf_abi_peer
+-    address x1, _hf_abi_runner
+-    bl _ps3_host_ctx_switch
+-    address x9, _hf_abi_got_b
++    address x0, S(hf_abi_peer)
++    address x1, S(hf_abi_runner)
++    bl S(ps3_host_ctx_switch)
++    address x9, S(hf_abi_got_b)
+     save x9
+-    address x0, _hf_abi_peer2
+-    address x1, _hf_abi_runner2
+-    bl _ps3_host_ctx_switch
++    address x0, S(hf_abi_peer2)
++    address x1, S(hf_abi_runner2)
++    bl S(ps3_host_ctx_switch)
+     brk #1
++#if defined(__ELF__)
++.section .note.GNU-stack,"",%progbits
++#endif
+diff --git a/tools/find_spu_functions.py b/tools/find_spu_functions.py
+index af16afd..a48406a 100644
+--- a/tools/find_spu_functions.py
++++ b/tools/find_spu_functions.py
+@@ -106,6 +106,15 @@ def parse_elf(buf):
+     for sh in shs:
+         sh["name"] = sec_name(sh)
+ 
++    # Some titles' embedded SPU images leave PF_X off every segment; the loaded
++    # segment holding the entry point is then the text (spu_program_pipeline
++    # applies the same rule).
++    if not any(ph["type"] == 1 and (ph["flags"] & 1) and ph["filesz"] for ph in phs):
++        hits = [ph for ph in phs if ph["type"] == 1 and ph["filesz"]
++                and ph["vaddr"] <= e_entry < ph["vaddr"] + ph["filesz"]]
++        if len(hits) == 1:
++            hits[0]["flags"] |= 1
++
+     return dict(entry=e_entry, phs=phs, shs=shs)
+ 
+ 
+diff --git a/tools/spu_program_pipeline.py b/tools/spu_program_pipeline.py
+index 69fc759..59cf0ed 100644
+--- a/tools/spu_program_pipeline.py
++++ b/tools/spu_program_pipeline.py
+@@ -19,6 +19,18 @@ def sha256(buf):
+     return hashlib.sha256(buf).hexdigest()
+ 
+ 
++def text_segment(info):
++    """The PT_LOAD a raw (proxy-DMA) SPU load fingerprints as the image's text: the only
++    executable segment, else the executable -- or, with none marked, loaded -- segment
++    holding the entry point. None if that is ambiguous."""
++    executable = info['executable']
++    if len(executable) == 1:
++        return executable[0]
++    pool = executable or [p for p in info['loads'] if p['filesz']]
++    hits = [p for p in pool if p['addr'] <= info['entry'] < p['addr'] + p['filesz']]
++    return hits[0] if len(hits) == 1 else None
++
++
+ def code_ranges(info):
+     # The loader applies every PT_LOAD in header order, including zero filling.
+     # Lifting a segment in isolation is unsafe if another load can replace its
+@@ -29,13 +41,19 @@ def code_ranges(info):
+     if any(b > c for (_, b), (c, _) in zip(loads, loads[1:])):
+         raise ValueError('overlapping PT_LOAD memory ranges (including BSS) are unsupported')
+     executable = info['executable']
+-    if len(executable) != 1:
+-        raise ValueError('automated lifting requires exactly one executable PT_LOAD')
+-    segment = executable[0]
+-    start, end = segment['addr'], segment['addr'] + segment['filesz']
++    if not executable:
++        # Some SPU toolchains (and SPURS job/task images embedded in a PPU ELF) leave PF_X off;
++        # the loaded segment that holds the entry point is the text.
++        executable = [p for p in info['loads']
++                      if p['filesz'] and p['addr'] <= info['entry'] < p['addr'] + p['filesz']]
++        if len(executable) != 1:
++            raise ValueError('no executable PT_LOAD and no loaded segment holds the entry')
++    segments = [(p['addr'], p['addr'] + p['filesz']) for p in executable]
+     sections = [s for s in info['sections'] if s['flags'] & 4 and s['size']]
+-    ranges = sorted((s['addr'], s['addr'] + s['size']) for s in sections) or [(start, end)]
+-    if any(a < start or b > end for a, b in ranges):
++    # Several executable PT_LOADs (text split across segments) are lifted as the union of
++    # their file-backed ranges; the overlap check above already rules out one replacing another.
++    ranges = sorted((s['addr'], s['addr'] + s['size']) for s in sections) or sorted(segments)
++    if any(not any(lo <= a and b <= hi for lo, hi in segments) for a, b in ranges):
+         raise ValueError('executable sections outside supported text segment')
+     if any(b > c for (_, b), (c, _) in zip(ranges, ranges[1:])):
+         raise ValueError('overlapping executable sections are unsupported')
+@@ -141,8 +159,8 @@ def build_programs(args, registry_writer):
+         ids = {}
+         for digest, program in sorted(unique.items()):
+             info = layouts[digest]
+-            if len(info['executable']) == 1:
+-                x = info['executable'][0]
++            x = text_segment(info)
++            if x is not None:
+                 program['text_fingerprint'] = f"{fnv1a64(blobs[digest][x['off']:x['off'] + x['filesz']]):016X}"
+             keys = {program['fingerprint'], program.get('text_fingerprint')} - {None}
+             for key in keys:
+@@ -169,7 +187,7 @@ def build_programs(args, registry_writer):
+                 raise ValueError('--extra-funcs requires discovered content name=ADDR[,ADDR...]')
+             extra[name] = [int(s.strip(), 0) for s in value.split(',')]
+         imgs, text_fps, image_ids = [], {}, {}
+-        from find_spu_functions import detect_functions
++        from find_spu_functions import detect_functions, parse_elf, text_image
+         from build_spu_workloads import debase_includes
+         for digest, program in sorted(unique.items()):
+             if program['status'] in ('unsupported', 'handled'):
+@@ -188,7 +206,13 @@ def build_programs(args, registry_writer):
+                     if not any(a <= address < b and address % 4 == 0 for a, b in ranges):
+                         raise ValueError('extra function address is outside executable ranges')
+                 program['executable_ranges'] = ranges
+-                (outdir / 'code.bin').write_bytes(blob[offset:offset + size])
++                # The lifter reads code.bin as local store from `base` on. Copy the
++                # executable segments to their load addresses (text_image: gaps
++                # zeroed), not the file bytes from the first one on: an image whose
++                # text sits in several PT_LOADs (SSX's job kernel: 0x80 and 0x3EF80)
++                # otherwise lifted every function past the first segment empty.
++                code, base = text_image(blob, parse_elf(blob)["phs"])
++                (outdir / 'code.bin').write_bytes(code)
+                 (outdir / 'functions.json').write_text(json.dumps([dict(start=s, end=e) for s, e in bounds]))
+                 command = [sys.executable, args.lifter, str(outdir / 'code.bin'), '--base', str(base),
+                            '--functions', str(outdir / 'functions.json'), '--symbol-prefix', prefix,
+@@ -231,9 +255,10 @@ def build_programs(args, registry_writer):
+             program['status'] = 'registered'
+             imgs.append((name, prefix, int(program['fingerprint'], 16), info['entry']))
+             image_ids[name] = program['image_id']
+-            text_fps[name] = int(program['text_fingerprint'], 16)
++            if program.get('text_fingerprint'):
++                text_fps[name] = int(program['text_fingerprint'], 16)
+         # Default runtime capacity is 256 registrations, including text aliases.
+-        if sum(len({fp, text_fps[name]}) for name, _, fp, _ in imgs) > 256:
++        if sum(len({fp, text_fps.get(name, fp)}) for name, _, fp, _ in imgs) > 256:
+             report['errors'].append('generated registrations exceed default runtime capacity (256)')
+         if sum(len(p.get('diagnostics', {}).get('functions', [])) for p in report['programs']
+                if p['status'] == 'registered') > 262144:
+diff --git a/tools/test_spu_idle_backoff.py b/tools/test_spu_idle_backoff.py
+new file mode 100644
+index 0000000..7c257fa
+--- /dev/null
++++ b/tools/test_spu_idle_backoff.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++"""Drive the idle-poll back-off with SSX-style polling, writes and slow reads."""
++import os
++import re
++import shlex
++import subprocess
++import tempfile
++from pathlib import Path
++
++if os.name == "nt":
++    print("SKIP: idle back-off fixture currently requires a POSIX C compiler")
++    raise SystemExit(0)
++root = Path(__file__).resolve().parents[1]
++spu = root / "runtime/spu"
++common = ["spu_drain.c", "spu_lockstep.c", "spu_coherency.c", "spu_workload.c",
++          "spurs_policy.c", "spurs_job.c", "spu_tsp_weak.c", "spu_vm_pagemap.c",
++          "spurs_policy_blob_weak.c", "spu_interp.c"]
++env = {k: v for k, v in os.environ.items()
++       if not k.startswith(("SPU_", "SPURS_", "YDKJ_", "LBP_", "GH3_"))}
++
++
++def run(binary, cwd, *args, extra=None):
++    p = subprocess.run([str(binary), *args], env={**env, **(extra or {})},
++                       cwd=cwd, capture_output=True, text=True, timeout=30)
++    print(p.stdout, end="")
++    if p.returncode:
++        print(p.stderr)
++        raise SystemExit(p.returncode)
++    return p.stderr
++
++
++with tempfile.TemporaryDirectory(prefix="spu-idle-backoff-") as tmp:
++    binary = Path(tmp) / "fixture"
++    subprocess.run([os.environ.get("CC", "cc"), "-std=gnu17", "-O1", "-UNDEBUG",
++                    *shlex.split(os.environ.get("CFLAGS", "")), "-pthread",
++                    "-I" + str(root / "include"), "-I" + str(spu),
++                    "-I" + str(root / "runtime/platform"),
++                    str(spu / "tests/test_spu_idle_backoff.c"),
++                    *[str(spu / name) for name in common],
++                    str(root / "runtime/platform/win32_compat.c"), "-lm",
++                    "-o", str(binary)], check=True)
++
++    err = run(binary, tmp)
++    assert "[spu] idle-poll back-off on" in err, err
++    err = run(binary, tmp, "off", extra={"SPU_IDLE_BACKOFF": "0"})
++    assert "idle-poll back-off on" not in err, err
+diff --git a/tools/test_spu_program_pipeline.py b/tools/test_spu_program_pipeline.py
+index cdfa2ad..614d0ae 100644
+--- a/tools/test_spu_program_pipeline.py
++++ b/tools/test_spu_program_pipeline.py
+@@ -91,9 +91,43 @@ class Pipeline(unittest.TestCase):
+             self.assertTrue((self.output / p['name'] / 'spu_recomp.c').exists())
+         self.assertTrue((self.output / 'sources.cmake').exists())
+ 
++    def test_split_or_unflagged_text_is_lifted(self):
++        # Text in two executable PT_LOADs, and text in a PT_LOAD without PF_X (seen in titles'
++        # embedded SPU images), are lifted from the segment(s) holding code and the entry.
++        unflagged = bytearray(elf(11))
++        struct.pack_into('>I', unflagged, 52 + 24, 6)
++        for blob in (elf(multi=True), bytes(unflagged)):
++            with self.subTest(blob=len(blob)):
++                result = self.run_pipeline(('input.bin', blob))
++                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
++                report = self.manifest()
++                self.assertTrue(report['complete'])
++                self.assertEqual(report['programs'][0]['status'], 'registered')
++                self.assertIn('text_fingerprint', report['programs'][0])
++        # The code of a later segment is lifted from its load address, not from
++        # where it sits in the file (it used to come out as empty functions):
++        # brasl from the first segment (LS 0x100) into a second at LS 0x2000.
++        w = lambda v: struct.pack('>I', v)
++        seg1 = w((0x062 << 23) | ((0x2000 >> 2) << 7) | 0) + w(0)          # brasl r0, 0x2000; stop
++        seg2 = w(0x40800003 | (7 << 7)) + w(0x35000000)                    # il r3, 7; bi r0
++        data = bytearray(0x100 + len(seg1) + len(seg2))
++        ident = b'\x7fELF\x01\x02\x01' + b'\x00' * 9
++        data[:52] = struct.pack('>16sHHIIIIIHHHHHH', ident, 2, 23, 1, 0x100, 52, 0, 0, 52, 32, 2, 0, 0, 0)
++        struct.pack_into('>IIIIIIII', data, 52, 1, 0x100, 0x100, 0, len(seg1), len(seg1), 5, 16)
++        struct.pack_into('>IIIIIIII', data, 84, 1, 0x100 + len(seg1), 0x2000, 0, len(seg2), len(seg2), 5, 16)
++        data[0x100:0x100 + len(seg1)] = seg1
++        data[0x100 + len(seg1):] = seg2
++        self.run_pipeline(('input.bin', bytes(data)))
++        name = self.manifest()['programs'][0]['name']
++        lifted = (self.output / name / 'spu_recomp.c').read_text()
++        import re
++        bodies = re.findall(r'spu_func_([0-9A-F]{8})\(spu_context\* ctx\) \{\n(.*?)\n\}', lifted, re.S)
++        self.assertTrue(bodies)
++        self.assertTrue(all(b.strip() for _, b in bodies), [a for a, b in bodies if not b.strip()])
++        self.assertIn('spu_il(7)', dict(bodies).get('00002000', ''))
++
+     def test_bad_bounds_and_unsupported_are_reported_without_registration(self):
+-        for blob, status in [(elf(bad_bounds=True), 'invalid'), (elf(unsupported=True), 'unsupported'),
+-                             (elf(multi=True), 'unsupported')]:
++        for blob, status in [(elf(bad_bounds=True), 'invalid'), (elf(unsupported=True), 'unsupported')]:
+             with self.subTest(status=status):
+                 result = self.run_pipeline(('input.bin', blob))
+                 self.assertNotEqual(result.returncode, 0)

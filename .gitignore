@@ -1,0 +1,19 @@
+# built or downloaded, see README "Building from source"
+/bundle/
+/.bundle-work/
+/player/classes.dex
+/player/lib/
+/player/selftest.cnpack
+# outputs
+*.cnpack
+*.apk
+*.idsig
+*.exe
+*.keystore
+/out/
+/installer/dist/
+/installer/out/
+/tests/android/target/
+/tests/android/libs/
+__pycache__/
+*.pyc

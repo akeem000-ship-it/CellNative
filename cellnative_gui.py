@@ -172,9 +172,14 @@ class App:
         ttk.Checkbutton(o, text="Maximum optimization: all game code compiled at full speed settings "
                                "(takes several hours, good for an overnight run)",
                         variable=self.max_opt).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        # Not remembered between runs: a counting build is a one-off step.
+        self.counting = tk.BooleanVar(value=False)
+        ttk.Checkbutton(o, text="Counting build (profile-guided optimization, step 1): plays slower and counts "
+                               "what the game runs; Convert again afterwards with the phone connected",
+                        variable=self.counting).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self.send_after = tk.BooleanVar(value=bool(self.settings.get("send_after")))
         ttk.Checkbutton(o, text="Send to phone when finished (leave the phone connected by USB)",
-                        variable=self.send_after).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+                        variable=self.send_after).grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
         o.columnconfigure(2, weight=1)
 
         # actions
@@ -410,7 +415,7 @@ class App:
         rap = self.settings.get("raps", {}).get(g["source_path"])
         chosen_elf = self.settings.get("elfs", {}).get(g["source_path"])
 
-        max_opt, send_after = self.max_opt.get(), self.send_after.get()
+        max_opt, send_after, counting = self.max_opt.get(), self.send_after.get(), self.counting.get()
         self.settings["max_opt"], self.settings["send_after"] = max_opt, send_after
         try:
             self._save_settings()
@@ -420,7 +425,7 @@ class App:
         def job(rep):
             pack, stats, info = cn.convert(g["source_path"], elf=chosen_elf, rap=rap, disc_key=g.get("disc_key"),
                                            output_dir=self.out_dir.get(), jobs=jobs, no_spu=self.no_spu.get(),
-                                           rep=rep, max_opt=max_opt)
+                                           rep=rep, max_opt=max_opt and not counting, pgo_generate=counting)
             if send_after:
                 try:
                     cn.send_to_phone(pack, info, rep)

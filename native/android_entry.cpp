@@ -266,6 +266,7 @@ static void install_crash_report(void)
  * -------------------------------------------------------------------------*/
 extern "C" void __real_exit(int);
 static volatile int s_exit_code;
+static void pgo_write_at_exit(void);     /* counting builds: save the play data (below) */
 
 static void* exit_watchdog(void*)
 {
@@ -280,6 +281,7 @@ extern "C" __attribute__((visibility("default"))) void __wrap_exit(int code)
     char tn[32];
     s_exit_code = code;
     direct("[cellnative] exit(%d) requested on thread '%s'", code, thread_name(tn));
+    pgo_write_at_exit();
     pthread_t t;
     if (pthread_create(&t, NULL, exit_watchdog, NULL) == 0) pthread_detach(t);
     __real_exit(code);
@@ -306,6 +308,7 @@ static void drain_log(void)
 
 extern "C" __attribute__((visibility("default"))) void __wrap__exit(int code)
 {
+    pgo_write_at_exit();
     drain_log();
     __real__exit(code);
 }
@@ -578,6 +581,12 @@ struct ProfSym { std::string name, kind; };
 static std::string prof_short(const char* sname)
 {
     std::string n = sname;
+    /* Lifted PPU functions are C++: _Z13func_00F4FDE4P11ppu_context -> func_00F4FDE4,
+     * the name the converter's hot-function list looks for. */
+    if (n.compare(0, 2, "_Z") == 0) {
+        const size_t f = n.find("func_");
+        if (f != std::string::npos && f + 13 <= n.size()) return n.substr(f, 13);
+    }
     const size_t k = n.find("_spu_func_");
     if (k != std::string::npos) return n.substr(k + 1);          /* spu_<image hash>_spu_func_X -> spu_func_X */
     return n;
@@ -887,6 +896,77 @@ static void start_profiler()
            file && *file ? ", saved to " : "", file && *file ? file : "");
 }
 
+/* ---- Counting build (profile-guided optimisation) ---------------------------------
+ * A pack the converter built with "Counting build" (-fprofile-generate) counts every
+ * branch and call. The counts go to CELLNATIVE_PGO_FILE (the app sets it to
+ * /sdcard/CellNative/profiles/<ID>.profraw), written every 30 s and at exit, so closing
+ * the game any way keeps them; the next Convert fetches the file and compiles with it.
+ * In a normal build these symbols are absent and none of this runs. */
+extern "C" int  __llvm_profile_write_file(void) __attribute__((weak));
+extern "C" void __llvm_profile_set_filename(const char*) __attribute__((weak));
+static pthread_mutex_t s_pgo_mu = PTHREAD_MUTEX_INITIALIZER;
+static int s_pgo_on;
+
+static void pgo_write(const char* why)
+{
+    if (!s_pgo_on) return;
+    pthread_mutex_lock(&s_pgo_mu);
+    const int rc = __llvm_profile_write_file();
+    pthread_mutex_unlock(&s_pgo_mu);
+    if (why) printf("[pgo] play data %s (%s)\n", rc == 0 ? "saved" : "could NOT be saved", why);
+}
+
+static void pgo_write_at_exit(void)
+{
+    static int done;
+    if (__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) return;
+    pgo_write("the game closed");
+}
+
+static void* pgo_thread(void*)
+{
+    prctl(PR_SET_NAME, "cn pgo", 0, 0, 0);
+    for (unsigned n = 1;; n++) {
+        sleep(30);
+        pgo_write(n % 10 == 0 ? "every 30 s" : NULL);
+    }
+    return NULL;
+}
+
+static void start_pgo()
+{
+    if (!__llvm_profile_write_file || !__llvm_profile_set_filename) return;
+    const char* f = getenv("CELLNATIVE_PGO_FILE");
+    std::string path = f && *f ? f : "";
+    if (path.empty()) {                       /* an app before 0.6.27: next to the CPU profile */
+        const char* pf = getenv("CELLNATIVE_PROFILE_FILE");
+        if (pf && *pf) {
+            path = pf;
+            const size_t dot = path.rfind('.');
+            path = (dot != std::string::npos ? path.substr(0, dot) : path) + ".profraw";
+        }
+    }
+    if (path.empty()) {
+        printf("[pgo] counting build, but the app gave no place to save the play data "
+               "(update the CellNative app); nothing will be saved\n");
+        return;
+    }
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", path.c_str());
+    if (char* slash = strrchr(dir, '/')) {
+        *slash = 0;
+        for (char* p = dir + 1; *p; p++)
+            if (*p == '/') { *p = 0; mkdir(dir, 0775); *p = '/'; }
+        mkdir(dir, 0775);
+    }
+    __llvm_profile_set_filename(path.c_str());
+    s_pgo_on = 1;
+    printf("[pgo] counting build: the game runs slower while it counts. Play the parts you want fast, "
+           "then Convert again with the phone connected. Play data: %s\n", path.c_str());
+    pthread_t t;
+    if (pthread_create(&t, NULL, pgo_thread, NULL) == 0) pthread_detach(t);
+}
+
 static void start_cpu_report()
 {
     const char* e = getenv("CELLNATIVE_CPU");
@@ -987,6 +1067,7 @@ int SDL_main(int argc, char** argv)
 
     start_cpu_report();
     start_profiler();
+    start_pgo();
     char* args[] = { argv[0], argv[1], NULL };
     const int rc = cellnative_port_main(2, args);
     printf("[cellnative] title returned %d\n", rc);

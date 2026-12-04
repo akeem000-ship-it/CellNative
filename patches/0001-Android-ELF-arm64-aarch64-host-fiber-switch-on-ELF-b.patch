@@ -69,6 +69,50 @@ index da9c592..a9f96c8 100644
  #else
  static inline void ps3_thread_name(const char* fmt, ...) { (void)fmt; }
  #endif
+diff --git a/libs/input/cellKb.c b/libs/input/cellKb.c
+index 6b4cdbc..16917d4 100644
+--- a/libs/input/cellKb.c
++++ b/libs/input/cellKb.c
+@@ -206,6 +206,26 @@ s32 cellKbGetData(u32 port_no, CellKbData* data)
+     return CELL_OK;
+ }
+ 
++/* cellKbRead is the SDK's name for the read above (the NID titles import); the
++ * runtime only defined cellKbGetData, so a title's cellKbRead went unregistered
++ * and was answered with a faked CELL_OK and an untouched buffer. */
++s32 cellKbRead(u32 port_no, CellKbData* data)
++{
++    return cellKbGetData(port_no, data);
++}
++
++/* Keyboard LEDs (num/caps/scroll lock). There is no LED to light; keep the flags
++ * so cellKbRead reports them back, as the hardware does. */
++s32 cellKbSetLEDStatus(u32 port_no, u8 led)
++{
++    if (!s_kb_initialized)
++        return CELL_KB_ERROR_UNINITIALIZED;
++    if (port_no >= s_kb_max_connect)
++        return CELL_KB_ERROR_INVALID_PARAMETER;
++    s_kb_ports[port_no].led = led;
++    return CELL_OK;
++}
++
+ /* Guest CellKbInfo layout (big-endian): +0x00 max_connect u32, +0x04
+  * now_connect u32, +0x08 info u32, +0x0C status[] u8 PER KEYBOARD (bytes,
+  * not u32s -- SDK/RPCS3 layout). */
+diff --git a/libs/input/cellKb.h b/libs/input/cellKb.h
+index 49e1390..700470e 100644
+--- a/libs/input/cellKb.h
++++ b/libs/input/cellKb.h
+@@ -148,6 +148,8 @@ typedef struct CellKbInfo {
+ s32 cellKbInit(u32 max_connect);
+ s32 cellKbEnd(void);
+ s32 cellKbGetData(u32 port_no, CellKbData* data);
++s32 cellKbRead(u32 port_no, CellKbData* data);
++s32 cellKbSetLEDStatus(u32 port_no, u8 led);
+ s32 cellKbGetInfo(CellKbInfo* info);
+ s32 cellKbSetReadMode(u32 port_no, u32 rmode);
+ s32 cellKbSetCodeType(u32 port_no, u32 codetype);
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
 index ab241cf..b4609e3 100644
 --- a/libs/input/cellPad.c
@@ -165,8 +209,163 @@ index ca65aa3..2fb524e 100644
      assert(cellPadEnd() == CELL_OK);
      printf("test_pad_keyboard: ok\n");
      return 0;
+diff --git a/libs/system/cellSaveData.c b/libs/system/cellSaveData.c
+index d921082..0736bc6 100644
+--- a/libs/system/cellSaveData.c
++++ b/libs/system/cellSaveData.c
+@@ -543,50 +543,50 @@ static u32 savedata_content_type(const char* name)
+     return CELL_SAVEDATA_FILETYPE_NORMALFILE;
+ }
+ 
+-/* Which files were written as SECUREFILE. A real save records them in
+- * PARAM.PFD; ours keeps one name per line there, and the file stays hidden
+- * from the guest's list (savedata_system_file). Without it every file came
+- * back as NORMALFILE, and a title that looks for its secure payload in the
+- * stat list (The Simpsons Arcade Game) called its own fresh save corrupt. */
+-static void pfd_path(const char* save_path, char* out, size_t n)
+-{
+-    snprintf(out, n, "%s/PARAM.PFD", save_path);
+-#ifdef _WIN32
+-    for (char* p = out; *p; p++) if (*p == '/') *p = '\\';
+-#endif
+-}
+-
+-static int pfd_has(const char* save_path, const char* name)
+-{
+-    char path[1024], line[64];
+-    pfd_path(save_path, path, sizeof(path));
+-    FILE* fp = fopen(path, "rb");
+-    if (!fp) return 0;
+-    int found = 0;
+-    while (!found && fgets(line, sizeof(line), fp)) {
+-        line[strcspn(line, "\r\n")] = 0;
+-        found = !strcmp(line, name);
+-    }
+-    fclose(fp);
+-    return found;
+-}
+-
+-static void pfd_add(const char* save_path, const char* name)
+-{
+-    if (pfd_has(save_path, name)) return;
+-    char path[1024];
+-    pfd_path(save_path, path, sizeof(path));
+-    FILE* fp = fopen(path, "ab");
+-    if (fp) { fprintf(fp, "%s\n", name); fclose(fp); }
+-}
+-
+-static u32 savedata_file_type(const char* save_path, const char* name)
+-{
+-    u32 t = savedata_content_type(name);
+-    return t == CELL_SAVEDATA_FILETYPE_NORMALFILE && pfd_has(save_path, name)
+-         ? CELL_SAVEDATA_FILETYPE_SECUREFILE : t;
+-}
+-
++/* Which files were written as SECUREFILE. A real save records them in
++ * PARAM.PFD; ours keeps one name per line there, and the file stays hidden
++ * from the guest's list (savedata_system_file). Without it every file came
++ * back as NORMALFILE, and a title that looks for its secure payload in the
++ * stat list (The Simpsons Arcade Game) called its own fresh save corrupt. */
++static void pfd_path(const char* save_path, char* out, size_t n)
++{
++    snprintf(out, n, "%s/PARAM.PFD", save_path);
++#ifdef _WIN32
++    for (char* p = out; *p; p++) if (*p == '/') *p = '\\';
++#endif
++}
++
++static int pfd_has(const char* save_path, const char* name)
++{
++    char path[1024], line[64];
++    pfd_path(save_path, path, sizeof(path));
++    FILE* fp = fopen(path, "rb");
++    if (!fp) return 0;
++    int found = 0;
++    while (!found && fgets(line, sizeof(line), fp)) {
++        line[strcspn(line, "\r\n")] = 0;
++        found = !strcmp(line, name);
++    }
++    fclose(fp);
++    return found;
++}
++
++static void pfd_add(const char* save_path, const char* name)
++{
++    if (pfd_has(save_path, name)) return;
++    char path[1024];
++    pfd_path(save_path, path, sizeof(path));
++    FILE* fp = fopen(path, "ab");
++    if (fp) { fprintf(fp, "%s\n", name); fclose(fp); }
++}
++
++static u32 savedata_file_type(const char* save_path, const char* name)
++{
++    u32 t = savedata_content_type(name);
++    return t == CELL_SAVEDATA_FILETYPE_NORMALFILE && pfd_has(save_path, name)
++         ? CELL_SAVEDATA_FILETYPE_SECUREFILE : t;
++}
++
+ /* Enumerate files in a save directory. Returns count, fills fileList up to max. */
+ static u32 enumerate_save_files(const char* save_path,
+                                  CellSaveDataFileStat* fileList, u32 max)
+@@ -607,7 +607,7 @@ static u32 enumerate_save_files(const char* save_path,
+                 continue;
+             if (count < max && fileList) {
+                 memset(&fileList[count], 0, sizeof(CellSaveDataFileStat));
+-                fileList[count].fileType = savedata_file_type(save_path, fd.cFileName);
++                fileList[count].fileType = savedata_file_type(save_path, fd.cFileName);
+                 strncpy(fileList[count].fileName, fd.cFileName,
+                         CELL_SAVEDATA_FILENAME_SIZE - 1);
+                 ULARGE_INTEGER sz;
+@@ -644,7 +644,7 @@ static u32 enumerate_save_files(const char* save_path,
+ #endif
+             if (count < max && fileList) {
+                 memset(&fileList[count], 0, sizeof(CellSaveDataFileStat));
+-                fileList[count].fileType = savedata_file_type(save_path, de->d_name);
++                fileList[count].fileType = savedata_file_type(save_path, de->d_name);
+                 strncpy(fileList[count].fileName, de->d_name,
+                         CELL_SAVEDATA_FILENAME_SIZE - 1);
+                 fileList[count].st_size = (u64)st.st_size;
+@@ -750,8 +750,8 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
+         size_t wrote = fwrite(set->fileBuf, 1, write_size, fp);
+         int failed = wrote != write_size;
+         if (fclose(fp) != 0) failed = 1;
+-        if (!failed && set->fileType == CELL_SAVEDATA_FILETYPE_SECUREFILE)
+-            pfd_add(save_path, name);
++        if (!failed && set->fileType == CELL_SAVEDATA_FILETYPE_SECUREFILE)
++            pfd_add(save_path, name);
+         return failed ? CELL_SAVEDATA_ERROR_ACCESS_ERROR : (s32)wrote;
+     }
+ 
+@@ -1348,6 +1348,14 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
+     return r == CELL_SAVEDATA_ERROR_NODATA ? CELL_OK : r;
+ }
+ 
++/* Whether save-data dialogs may draw over the game (an overlay) rather than
++ * pausing it. There is no dialog drawing here to change, so it is accepted. */
++s32 cellSaveDataEnableOverlay(s32 enable)
++{
++    (void)enable;
++    return CELL_OK;
++}
++
+ s32 cellSaveDataDelete2(u32 container)
+ {
+     printf("[cellSaveData] Delete2(container=%u)\n", container);
+diff --git a/libs/system/cellSaveData.h b/libs/system/cellSaveData.h
+index 53bbaf8..ded6a9e 100644
+--- a/libs/system/cellSaveData.h
++++ b/libs/system/cellSaveData.h
+@@ -330,6 +330,7 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
+                            u32 container, void* userdata);
+ 
+ s32 cellSaveDataDelete2(u32 container);
++s32 cellSaveDataEnableOverlay(s32 enable);
+ 
+ /* Old / non-_2 variants from earlier SDK builds — same semantics. */
+ s32 cellSaveDataAutoSave(u32 version, const char* dirName,
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
-index 6f32585..bb4518f 100644
+index 6f32585..b00129e 100644
 --- a/libs/video/rsx_vulkan_backend.c
 +++ b/libs/video/rsx_vulkan_backend.c
 @@ -76,6 +76,7 @@
@@ -268,7 +467,7 @@ index 6f32585..bb4518f 100644
  /* ---------------------------------------------------------------------------
   * Device selection: PS3RECOMP_VK_DEVICE if set, else the first discrete GPU,
   * else integrated, else anything that is not a CPU rasteriser, else whatever
-@@ -614,11 +692,98 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
+@@ -614,11 +692,131 @@ static VkResult vk_queue_submit(const VkSubmitInfo* si, VkFence fence)
      return r;
  }
  
@@ -311,6 +510,10 @@ index 6f32585..bb4518f 100644
 +#endif
 +}
 +
++/* VK_GOOGLE_display_timing state (device creation turns it on). */
++static int s_vk_display_timing;
++static PFN_vkGetRefreshCycleDurationGOOGLE pvkGetRefreshCycleDurationGOOGLE;
++
 +#if defined(__ANDROID__) || defined(__linux__)
 +/* Host hook (CellNative's Android entry: ADPF performance hints). work_ns is the time from
 + * the end of the previous present to the start of this one, before any frame-cap sleep --
@@ -339,6 +542,35 @@ index 6f32585..bb4518f 100644
 +#endif
 +    vk_fps_cap_wait();
      pthread_mutex_lock(&s_vk.queue_mu);
++    VkPresentInfoKHR timed;
++    VkPresentTimesInfoGOOGLE times;
++    VkPresentTimeGOOGLE when;
++    const double iv = s_fps_cap_interval;
++    if (s_vk_display_timing && iv > 0.0 && pi->swapchainCount == 1) {
++        /* Frame pacing: each present asks to reach the screen one cap interval after
++         * the previous one, half a refresh early so the compositor takes the vsync
++         * nearest the grid point. Behind by more than a frame (a load, a stall):
++         * start the grid again from now instead of rushing to catch up. */
++        static uint64_t next_ns, refresh_ns;
++        static uint32_t present_id;
++        if (!refresh_ns) {
++            VkRefreshCycleDurationGOOGLE rc = { 0 };
++            refresh_ns = (pvkGetRefreshCycleDurationGOOGLE(s_vk.device, s_vk.swapchain, &rc) == VK_SUCCESS
++                          && rc.refreshDuration) ? rc.refreshDuration : 16666667ull;
++        }
++        struct timespec ts;
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        const uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++        const uint64_t step = (uint64_t)(iv * 1e9);
++        next_ns = (next_ns && next_ns + step >= now) ? next_ns + step : now;
++        when.presentID = ++present_id;
++        when.desiredPresentTime = next_ns > refresh_ns / 2 ? next_ns - refresh_ns / 2 : next_ns;
++        times = (VkPresentTimesInfoGOOGLE){ .sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
++                                            .pNext = pi->pNext, .swapchainCount = 1, .pTimes = &when };
++        timed = *pi;
++        timed.pNext = &times;
++        pi = &timed;
++    }
      const VkResult r = pvkQueuePresentKHR(s_vk.queue, pi);
      pthread_mutex_unlock(&s_vk.queue_mu);
 +#if defined(__ANDROID__) || defined(__linux__)
@@ -367,7 +599,7 @@ index 6f32585..bb4518f 100644
      return r;
  }
  
-@@ -662,7 +827,7 @@ static int vk_submit_and_wait(void)
+@@ -662,7 +860,7 @@ static int vk_submit_and_wait(void)
                          .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd };
      VK_CHECK(pvkResetFences(s_vk.device, 1, &s_vk.fence), "vkResetFences");
      VK_CHECK(vk_queue_submit(&si, s_vk.fence), "vkQueueSubmit");
@@ -376,7 +608,7 @@ index 6f32585..bb4518f 100644
      return 0;
  }
  
-@@ -1090,7 +1255,8 @@ static VkPipeline vk_get_pipeline(int ztest, int zwrite, u32 cmp)
+@@ -1090,7 +1288,8 @@ static VkPipeline vk_get_pipeline(int ztest, int zwrite, u32 cmp)
          .pDynamicState = &dy, .layout = s_vk.pipe_layout, .renderPass = s_vk.render_pass,
          .subpass = 0 };
      VkPipeline p = VK_NULL_HANDLE;
@@ -386,7 +618,7 @@ index 6f32585..bb4518f 100644
      if (r != VK_SUCCESS) { VK_LOG("vkCreateGraphicsPipelines failed (%d)\n", (int)r); return VK_NULL_HANDLE; }
      s_vk.pipelines[slot] = p;
      return p;
-@@ -1431,7 +1597,8 @@ static VkPipeline vk_guest_pipeline(int vs, int fs, int ztest, int zwrite, u32 c
+@@ -1431,7 +1630,8 @@ static VkPipeline vk_guest_pipeline(int vs, int fs, int ztest, int zwrite, u32 c
          .pDynamicState = &dy, .layout = s_g.pipe_layout, .renderPass = s_vk.render_pass,
          .subpass = 0 };
      VkPipeline p = VK_NULL_HANDLE;
@@ -396,7 +628,7 @@ index 6f32585..bb4518f 100644
      if (r != VK_SUCCESS) {
          VK_LOG("guest pipeline: vkCreateGraphicsPipelines failed (%d)\n", (int)r);
          return VK_NULL_HANDLE;
-@@ -2033,6 +2200,28 @@ static int vk_create_swapchain(void)
+@@ -2033,6 +2233,28 @@ static int vk_create_swapchain(void)
      }
      if (!ext.width || !ext.height) return 1;   /* minimized: no drawable area, try again once it is shown */
  
@@ -425,7 +657,7 @@ index 6f32585..bb4518f 100644
      u32 count = caps.minImageCount + 1;
      if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
  
-@@ -2052,7 +2241,7 @@ static int vk_create_swapchain(void)
+@@ -2052,7 +2274,7 @@ static int vk_create_swapchain(void)
          .imageExtent = ext, .imageArrayLayers = 1,
          .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
          .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
@@ -434,7 +666,7 @@ index 6f32585..bb4518f 100644
          .presentMode = VK_PRESENT_MODE_FIFO_KHR,   /* the one mode every driver has */
          .clipped = VK_TRUE, .oldSwapchain = old,
      };
-@@ -2078,6 +2267,12 @@ static int vk_create_swapchain(void)
+@@ -2078,6 +2300,12 @@ static int vk_create_swapchain(void)
          VK_CHECK(pvkCreateSemaphore(s_vk.device, &semi, NULL, &s_vk.sc_done[i]), "vkCreateSemaphore");
  
      s_vk.sc_extent = ext;
@@ -447,7 +679,7 @@ index 6f32585..bb4518f 100644
      s_vk.sc_count = n;
      VK_LOG("window swapchain %ux%u, %u images, format %d\n", ext.width, ext.height, n, (int)fmt.format);
      return 0;
-@@ -2099,6 +2294,23 @@ static int vk_window_hidden(void)
+@@ -2099,6 +2327,23 @@ static int vk_window_hidden(void)
      return w <= 0 || h <= 0;
  }
  
@@ -471,7 +703,7 @@ index 6f32585..bb4518f 100644
  static void vk_swapchain_lost(void)
  {
      if (vk_window_hidden()) { s_vk_resized = 1; return; }   /* recreated once it is shown again */
-@@ -2177,7 +2389,7 @@ static void vk_present_window(void)
+@@ -2177,7 +2422,7 @@ static void vk_present_window(void)
      }
  
      u32 idx = 0;
@@ -480,7 +712,7 @@ index 6f32585..bb4518f 100644
                                          s_vk.sem_acquire, VK_NULL_HANDLE, &idx);
      if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return; }
      if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
-@@ -2206,7 +2418,7 @@ static void vk_present_window(void)
+@@ -2206,7 +2451,7 @@ static void vk_present_window(void)
      if (vk_queue_submit(&si, s_vk.window_fence) != VK_SUCCESS) {
          VK_LOG("vkQueueSubmit (window) failed\n"); return;
      }
@@ -489,7 +721,7 @@ index 6f32585..bb4518f 100644
  
      VkPresentInfoKHR pi = {
          .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-@@ -2216,8 +2428,9 @@ static void vk_present_window(void)
+@@ -2216,8 +2461,9 @@ static void vk_present_window(void)
      r = vk_queue_present(&pi);
      if (s_vk.fps_on && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR))
          metal_frame_rate_presented(&s_vk.fps, vk_now_seconds());
@@ -501,7 +733,7 @@ index 6f32585..bb4518f 100644
  }
  
  static double vk_now_seconds(void)
-@@ -2232,9 +2445,13 @@ static void vk_fps_report(int final)
+@@ -2232,9 +2478,13 @@ static void vk_fps_report(int final)
  {
      const double now = vk_now_seconds();
      if (final ? (s_vk.fps.guest == 0 && s_vk.fps.displayed == 0) : now - s_vk.fps.epoch < 1.0) return;
@@ -517,7 +749,7 @@ index 6f32585..bb4518f 100644
  }
  
  static void vk_dump_ppm(const unsigned char* rgba)
-@@ -2293,7 +2510,7 @@ static void vk_present_wait_gpu(void)
+@@ -2293,7 +2543,7 @@ static void vk_present_wait_gpu(void)
  {
      for (u32 i = 0; i < VK_PRESENT_SLOTS; i++)
          if (__atomic_load_n(&s_vk.present_busy[i], __ATOMIC_ACQUIRE) && s_vk.present_fences[i])
@@ -526,7 +758,7 @@ index 6f32585..bb4518f 100644
      vk_pt_wait_stages();   /* a present thread's copies out of a surface */
  }
  
-@@ -2302,7 +2519,7 @@ static void vk_present_wait_gpu(void)
+@@ -2302,7 +2552,7 @@ static void vk_present_wait_gpu(void)
  static void vk_present_complete_locked(void)
  {
      if (!s_vk.present_inflight) return;
@@ -535,7 +767,7 @@ index 6f32585..bb4518f 100644
      __atomic_store_n(&s_vk.present_busy[s_vk.present_slot], 0, __ATOMIC_RELEASE);
      __atomic_store_n(&s_vk.present_inflight, 0, __ATOMIC_RELEASE);
  
-@@ -2326,7 +2543,7 @@ static VkCommandBuffer vk_present_record_begin(void)
+@@ -2326,7 +2576,7 @@ static VkCommandBuffer vk_present_record_begin(void)
      vk_present_complete_locked();
      const u32 slot = (s_vk.present_slot + 1u) % VK_PRESENT_SLOTS;
      if (s_vk.present_busy[slot]) {
@@ -544,7 +776,7 @@ index 6f32585..bb4518f 100644
          __atomic_store_n(&s_vk.present_busy[slot], 0, __ATOMIC_RELEASE);
      }
      s_vk.present_slot = slot;
-@@ -2361,7 +2578,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
+@@ -2361,7 +2611,7 @@ static void vk_present_direct_end(VkCommandBuffer cb)
                  s_vk.present_acquire[slot] = VK_NULL_HANDLE;
          }
          acquire = s_vk.present_acquire[slot];
@@ -553,7 +785,7 @@ index 6f32585..bb4518f 100644
                                                        acquire, VK_NULL_HANDLE, &idx)
                               : VK_ERROR_INITIALIZATION_FAILED;
          if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); window = 0; }
-@@ -2399,8 +2616,9 @@ static void vk_present_direct_end(VkCommandBuffer cb)
+@@ -2399,8 +2649,9 @@ static void vk_present_direct_end(VkCommandBuffer cb)
              .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
          };
          VkResult r = vk_queue_present(&pi);
@@ -565,7 +797,7 @@ index 6f32585..bb4518f 100644
      }
  }
  
-@@ -2930,7 +3148,7 @@ static void vk_pt_wait_stages(void)
+@@ -2930,7 +3181,7 @@ static void vk_pt_wait_stages(void)
  {
      for (u32 i = 0; i < VK_PT_STAGE_CMDS; i++)
          if (__atomic_load_n(&s_vpt.stage_busy[i], __ATOMIC_ACQUIRE) && s_vpt.stage_fences[i])
@@ -574,7 +806,7 @@ index 6f32585..bb4518f 100644
  }
  
  static void vk_pt_destroy_image(u32 slot)   /* the queue is idle */
-@@ -2964,7 +3182,7 @@ static int vk_pt_stage(void* user, uint32_t slot, uint32_t surface)
+@@ -2964,7 +3215,7 @@ static int vk_pt_stage(void* user, uint32_t slot, uint32_t surface)
      const u32 c = s_vpt.stage_next;
      s_vpt.stage_next = (c + 1u) % VK_PT_STAGE_CMDS;
      if (__atomic_load_n(&s_vpt.stage_busy[c], __ATOMIC_ACQUIRE)) {   /* six stages back: GPU lag only */
@@ -583,7 +815,7 @@ index 6f32585..bb4518f 100644
          __atomic_store_n(&s_vpt.stage_busy[c], 0, __ATOMIC_RELEASE);
      }
      pthread_mutex_lock(&s_vk.present_mu);
-@@ -3027,7 +3245,7 @@ static int vk_pt_stage(void* user, uint32_t slot, uint32_t surface)
+@@ -3027,7 +3278,7 @@ static int vk_pt_stage(void* user, uint32_t slot, uint32_t surface)
          /* Outside present_mu, so a held stage can leave its hold. Only this
           * thread stages, so `readback` is not reused meanwhile. A dumped
           * frame waits for its copy, as a read-back present does. */
@@ -592,7 +824,7 @@ index 6f32585..bb4518f 100644
          vk_invalidate(&s_vk.readback);
          const unsigned char* px = (const unsigned char*)s_vk.readback.ptr;
          const size_t centre = ((size_t)(s_vk.height / 2) * s_vk.width + s_vk.width / 2) * 4;
-@@ -3046,7 +3264,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+@@ -3046,7 +3297,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
      const u32 k = s_vpt.show_next;
      s_vpt.show_next = (k + 1u) % VK_PT_SHOW_SLOTS;
      if (s_vpt.show_busy[k]) {
@@ -601,7 +833,7 @@ index 6f32585..bb4518f 100644
          s_vpt.show_busy[k] = 0;
      }
      u32 idx = 0;
-@@ -3058,7 +3276,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+@@ -3058,7 +3309,7 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
      if (window) {
          VkResult r;
          for (;;) {
@@ -610,7 +842,7 @@ index 6f32585..bb4518f 100644
                                         s_vpt.show_acquire[k], VK_NULL_HANDLE, &idx);
              if ((r == VK_TIMEOUT || r == VK_NOT_READY) && !__atomic_load_n(&s_vpt.stopping, __ATOMIC_ACQUIRE))
                  continue;
-@@ -3115,8 +3333,9 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
+@@ -3115,8 +3366,9 @@ static int vk_pt_show(void* user, uint32_t slot, rsx_present_show_timing* timing
              .swapchainCount = 1, .pSwapchains = &s_vk.swapchain, .pImageIndices = &idx,
          };
          const VkResult r = vk_queue_present(&pi);
@@ -622,7 +854,7 @@ index 6f32585..bb4518f 100644
      }
      timing->blit_ns = rsx_present_thread_now() - t1;
      return 1;
-@@ -4002,7 +4221,8 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx)
+@@ -4002,7 +4254,8 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx)
          .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
          .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
          .layout = layout, .renderPass = rp, .subpass = 0 };
@@ -632,7 +864,7 @@ index 6f32585..bb4518f 100644
                                     &P->variant[topo_idx]) != VK_SUCCESS) {
          VK_LOG("engine: vkCreateGraphicsPipelines failed\n");
          P->variant[topo_idx] = VK_NULL_HANDLE;
-@@ -4678,7 +4898,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+@@ -4678,7 +4931,20 @@ static int vk_init_all(u32 width, u32 height, const char* title)
          ci.enabledExtensionCount   = s_vk.inst_ext_count;
          ci.ppEnabledExtensionNames = s_vk.inst_exts;
      }
@@ -654,15 +886,47 @@ index 6f32585..bb4518f 100644
      if (ir != VK_SUCCESS && s_vk.windowed) {
          vk_window_drop("vkCreateInstance with the surface extensions failed");
          ci.enabledExtensionCount = 0;
-@@ -4736,6 +4969,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+@@ -4706,7 +4972,17 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+     VkDeviceQueueCreateInfo qci = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                     .queueFamilyIndex = s_vk.queue_family,
+                                     .queueCount = 1, .pQueuePriorities = &prio };
+-    static const char* dev_exts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
++    /* VK_GOOGLE_display_timing (Android, when the driver has it): presents carry the
++     * time they should reach the screen, so a capped game is shown on an even grid
++     * (vk_queue_present). PS3RECOMP_VK_PACING=0 leaves it off. */
++    const char* dev_exts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL };
++    u32 dev_ext_n = 1;
++    { const char* e = getenv("PS3RECOMP_VK_PACING");
++      if (s_vk.windowed && !(e && e[0] == '0') &&
++          vk_has_device_extension(s_vk.phys, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
++          dev_exts[dev_ext_n++] = VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME;
++          s_vk_display_timing = 1;
++      } }
+     /* DXT (BC1-3) is how PS3 titles ship most textures; Vulkan gates it
+      * behind a feature, enabled only when the device reports it. */
+     VkPhysicalDeviceFeatures have, want;
+@@ -4731,11 +5007,19 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+     s_vk.indep_blend_ok = have.independentBlend ? 1 : 0;
+     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                                .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
+-                               .enabledExtensionCount = s_vk.windowed ? 1u : 0u,
++                               .enabledExtensionCount = s_vk.windowed ? dev_ext_n : 0u,
+                                .ppEnabledExtensionNames = s_vk.windowed ? dev_exts : NULL,
                                 .pEnabledFeatures = &want };
      VK_CHECK(pvkCreateDevice(s_vk.phys, &dci, NULL, &s_vk.device), "vkCreateDevice");
      if (vk_load_device_functions()) return -1;
++    if (s_vk_display_timing) {
++        *(PFN_vkVoidFunction*)&pvkGetRefreshCycleDurationGOOGLE =
++            pvkGetDeviceProcAddr(s_vk.device, "vkGetRefreshCycleDurationGOOGLE");
++        if (!pvkGetRefreshCycleDurationGOOGLE) s_vk_display_timing = 0;
++        VK_LOG("frame pacing: %s\n", s_vk_display_timing ? "display timing (presents land on an even grid when a frame cap is set)"
++                                                         : "timer only");
++    }
 +    vk_pcache_open();
      if (s_vk.windowed && vk_load_wsi_device_functions())
          vk_window_drop("the driver has no swapchain functions");
      pvkGetDeviceQueue(s_vk.device, s_vk.queue_family, 0, &s_vk.queue);
-@@ -4895,6 +5129,11 @@ void rsx_vulkan_backend_shutdown(void)
+@@ -4895,6 +5179,11 @@ void rsx_vulkan_backend_shutdown(void)
          }
          if (s_vk.window_fence)  pvkDestroyFence(s_vk.device, s_vk.window_fence, NULL);
          if (s_vk.present_pool)  pvkDestroyCommandPool(s_vk.device, s_vk.present_pool, NULL);

@@ -969,8 +969,12 @@ def hot_functions(tc, tid, work, rep):
                 continue
             n = int(parts[0])
             total += n
-            if parts[1].startswith("func_"):
-                counts[parts[1]] = counts.get(parts[1], 0) + n
+            # func_00F4FDE4, or the C++ name the profiler wrote before 0.6.27
+            # (_Z13func_00F4FDE4P11ppu_context), which this used to skip: no hot list at all.
+            m = re.search(r"func_[0-9A-Fa-f]{8}", parts[1])
+            if m and (parts[1].startswith("func_") or parts[1].startswith("_Z")):
+                name = m.group(0)
+                counts[name] = counts.get(name, 0) + n
     game = sum(counts.values())
     if game == 0:
         return None
@@ -985,6 +989,60 @@ def hot_functions(tc, tid, work, rep):
     rep.log(f"CPU profile: {len(picked)} busiest game functions ({100.0 * acc / game:.0f}% of the game code's time, "
             f"{total:,} samples) get full optimisation")
     return hot_path
+
+
+def pgo_profile(tc, tid, work, rep, generate=False):
+    """Profile-guided optimisation (PGO). A counting build (generate=True) is compiled with
+    -fprofile-generate; playing it on the phone writes <PHONE_DIR>/profiles/<ID>.profraw, the
+    exact counts of every branch and call. Every later Convert fetches that file from a
+    connected phone, merges it into <CellNative>/profiles/<ID>.profdata with llvm-profdata, and
+    compiles all of the game's code with -fprofile-use, so the compiler lays out the code the
+    way the game actually runs. Returns ("generate", None), ("use", <profdata in work>) or
+    ("off", None). Delete <CellNative>/profiles/<ID>.profdata to stop using it."""
+    local_dir = os.path.join(tc.home, "profiles")
+    os.makedirs(local_dir, exist_ok=True)
+    data = os.path.join(local_dir, f"{tid}.profdata")
+    raw = os.path.join(local_dir, f"{tid}.profraw")
+    try:
+        if os.path.exists(tc.adb()):
+            out = _adb(tc, ["devices"], check=False, timeout=15)
+            devices = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("\tdevice") or l.strip().endswith(" device")]
+            if len(devices) == 1:
+                p = subprocess.run([tc.adb(), "pull", f"{PHONE_DIR}/profiles/{tid}.profraw", raw],
+                                   capture_output=True, text=True, errors="replace", creationflags=_NO_WINDOW, timeout=300)
+                if p.returncode == 0 and os.path.exists(raw) and os.path.getsize(raw) > 0:
+                    inputs = [raw] + ([data] if os.path.exists(data) else [])
+                    m = subprocess.run([tc.ndk_bin("llvm-profdata"), "merge", "-o", data + ".new"] + inputs,
+                                       capture_output=True, text=True, errors="replace", creationflags=_NO_WINDOW)
+                    if m.returncode == 0 and os.path.exists(data + ".new"):
+                        os.replace(data + ".new", data)
+                        _adb(tc, ["shell", "rm", "-f", f"{PHONE_DIR}/profiles/{tid}.profraw"], check=False)
+                        rep.log("Fetched the play data of the counting build from the phone "
+                                f"({os.path.getsize(raw) / 1e6:.1f} MB) and added it to this game's profile")
+                    else:
+                        rep.log("The counting build's play data could not be read: "
+                                + (m.stderr or m.stdout).strip()[-300:])
+    except Exception:
+        pass
+    for leftover in (raw, data + ".new"):
+        if os.path.exists(leftover):
+            os.remove(leftover)
+    if generate:
+        rep.log("Counting build: the game runs slower, and counts every branch it takes. Play the parts "
+                "you want fast for a few minutes, close the game, then Convert again with the phone "
+                "connected (without this option) to build with the counts.")
+        return "generate", None
+    if not os.path.exists(data):
+        return "off", None
+    # A copy named after its contents: a new profile is a new compiler flag, so Ninja rebuilds.
+    h = sha256(data)[:12]
+    used = os.path.join(work, f"pgo-{h}.profdata")
+    if not os.path.exists(used):
+        for old in glob.glob(os.path.join(work, "pgo-*.profdata")):
+            os.remove(old)
+        shutil.copy(data, used)
+    rep.log("Profile-guided optimisation: compiling with the play data from the counting build")
+    return "use", used
 
 
 def lift(tc, elf, work, log, rep, hot=None):
@@ -1155,7 +1213,10 @@ def _build_where(stamp_path):
         return None
 
 
-def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False):
+PGO_USE_FLAGS = "-Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
+
+
+def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False, pgo=("off", None)):
     proj = make_project(tc, work, max_opt)
     build = os.path.join(work, "build-android")
     cfg = [tc.cmake(), "-S", proj, "-B", build, "-G", "Ninja",
@@ -1171,6 +1232,13 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False)
              if os.path.isdir(tc.glslang) else []),
            "-DPS3RECOMP_RSX_VULKAN=ON", f"-DPS3RECOMP_VULKAN_INCLUDE_DIR={fwd(tc.vulkan_headers)}",
            "-DPS3RECOMP_ATRAC_LGPL=ON"]
+    # PGO (pgo_profile): the same flags for every file, the runtime's included. Always passed,
+    # empty when off, so switching back also reaches the compiler (a full rebuild either way).
+    mode, prof = pgo
+    flags = ("-fprofile-generate" if mode == "generate"
+             else f'-fprofile-use="{fwd(prof)}" {PGO_USE_FLAGS}' if mode == "use" else "")
+    link = "-fprofile-generate" if mode == "generate" else ""
+    cfg += [f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_SHARED_LINKER_FLAGS={link}"]
     cfg += (["-DPORT_ENABLE_SPU=ON", "-DPORT_SPU_INPUTS=" + ";".join(fwd(s) for s in spu_inputs)]
             if spu_inputs else ["-DPORT_ENABLE_SPU=OFF", "-DPORT_SPU_INPUTS="])
     # Keep the build folder (and every compiled file in it) unless it moved or the tools moved:
@@ -1511,7 +1579,7 @@ def _prepare(rep):
 
 
 def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jobs=None, no_spu=False,
-            title=None, build_type="Release", rep=None, max_opt=False):
+            title=None, build_type="Release", rep=None, max_opt=False, pgo_generate=False):
     """A game folder or .iso -> <Title> [ID].cnpack (and the phone app next to it)."""
     rep = rep or Reporter()
     tc = _prepare(rep)
@@ -1543,6 +1611,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
 
     rep.progress(0.01, "finding functions")
     hot = hot_functions(tc, tid, work, rep)
+    pgo = pgo_profile(tc, tid, work, rep, generate=pgo_generate)
     recomp, lstats = lift(tc, info["elf"], work, log, rep, hot=hot)
     stats.update(lstats)
     stats["lift_s"] = round(time.time() - t_start)
@@ -1563,6 +1632,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
                 "hours (switching back to the normal setting later recompiles everything again).")
     stats["jobs"] = jobs
     stats["optimisation"] = "maximum" if max_opt else "normal"
+    stats["pgo"] = pgo[0]
 
     rep.stage("Preparing the build")
     spu_failed = os.path.join(work, "spu.failed")
@@ -1572,7 +1642,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     try:
         if no_spu or spu_known_bad:
             raise CellNativeError("no SPU")
-        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt)
+        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt, pgo)
         stats["spu"] = True
     except CellNativeError:
         if not no_spu and not spu_known_bad:
@@ -1583,7 +1653,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
             spu_report = os.path.join(work, "build-android", "generated_spu", "inventory.json")
             if os.path.exists(spu_report):
                 shutil.copy(spu_report, os.path.join(work, "spu_inventory.json"))
-        build = configure(tc, work, recomp, [], log, rep, build_type, max_opt)
+        build = configure(tc, work, recomp, [], log, rep, build_type, max_opt, pgo)
         stats["spu"] = False
     libmain, compile_s = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95, max_opt)
     stats["compile_s"] = round(compile_s)
@@ -1604,7 +1674,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     return pack, stats, info
 
 
-def build_test(*, output_dir=None, jobs=None, rep=None):
+def build_test(*, output_dir=None, jobs=None, rep=None, pgo=("off", None)):
     """The toolkit's synthetic boot title as a pack (no game files needed)."""
     rep = rep or Reporter()
     tc = _prepare(rep)
@@ -1617,7 +1687,7 @@ def build_test(*, output_dir=None, jobs=None, rep=None):
     rep.stage("Building the test title")
     elf, recomp = smoke_lift(tc, work, log, rep)
     rep.progress(0.1, "configuring")
-    build = configure(tc, work, recomp, [], log, rep, "Release")
+    build = configure(tc, work, recomp, [], log, rep, "Release", pgo=pgo)
     libmain, _ = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95)
     out_dir = output_dir or default_output_dir()
     pack = make_pack(os.path.join(out_dir, f"{APP_NAME}-Test.cnpack"), title=f"{APP_NAME} Test",
@@ -1652,8 +1722,13 @@ def main(argv=None):
     b.add_argument("--build-type", default="Release", choices=["Release", "RelWithDebInfo"])
     b.add_argument("--max-opt", action="store_true",
                    help="maximum optimisation: all game code at -O2 (several hours; an overnight build)")
+    b.add_argument("--counting-build", action="store_true",
+                   help="profile-guided optimisation, step 1: a build that counts every branch while you play; "
+                        "the next Convert with the phone connected compiles with those counts")
     t = sub.add_parser("test", parents=[common], help="build the built-in test title")
     t.add_argument("--send", action="store_true", help="send the test pack to the USB-connected phone")
+    t.add_argument("--pgo", choices=["off", "generate", "use"], default="off", help=argparse.SUPPRESS)
+    t.add_argument("--pgo-file", help=argparse.SUPPRESS)
     sub.add_parser("phone-app", parents=[common], help="write the CellNative phone app (.apk) to the output folder")
     r = sub.add_parser("run-script", help=argparse.SUPPRESS)       # used by the .exe to run Python tools
     r.add_argument("script")
@@ -1675,11 +1750,13 @@ def main(argv=None):
         elif args.cmd == "build":
             pack, _, info = convert(args.game, elf=args.elf, rap=args.rap, disc_key=args.disc_key,
                                     output_dir=args.output_dir, jobs=args.jobs, no_spu=args.no_spu,
-                                    title=args.title, build_type=args.build_type, max_opt=args.max_opt)
+                                    title=args.title, build_type=args.build_type, max_opt=args.max_opt,
+                                    pgo_generate=args.counting_build)
             if args.send:
                 send_to_phone(pack, info, Reporter())
         elif args.cmd == "test":
-            pack = build_test(output_dir=args.output_dir, jobs=args.jobs)
+            pack = build_test(output_dir=args.output_dir, jobs=args.jobs,
+                              pgo=(args.pgo, os.path.abspath(args.pgo_file) if args.pgo_file else None))
             if args.send:
                 send_to_phone(pack, None, Reporter())
         elif args.cmd == "phone-app":

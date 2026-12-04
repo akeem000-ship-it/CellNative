@@ -27,6 +27,7 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | getenv cache | The runtime reads its debug switches with getenv on hot paths; answers are cached until the environment changes. | `CELLNATIVE_ENV_CACHE=0` |
 | Shader and pipeline caches | Translated shaders and Vulkan pipelines are kept between runs (`.cellnative_shadercache` in the game's save folder). | delete the folder to rebuild |
 | CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
+| Frame pacing | With a frame-rate cap set, each frame asks the display for a time on an even grid (VK_GOOGLE_display_timing), so 30 fps comes out evenly spaced instead of only averaging 30. | `PS3RECOMP_VK_PACING=0` |
 
 Built in (no switch): lifted code keeps its pending branch target and the SPU's hot per-thread state in the
 thread's context rather than in thread-local storage (in an Android app library every thread-local access is a
@@ -40,3 +41,17 @@ game's functions are direct branches instead of going through PLT stubs.
    busiest functions with full optimisation. **Maximum optimization** compiles all of the game's code that way
    (an overnight build).
 3. Send the log (game page > Share log) with the `[prof]`, `[cpu]` and `[spu-idle]` lines when asking for help.
+
+### Profile-guided optimisation (PGO)
+
+The compiler does best when it knows which branches a game takes and which calls are hot.
+
+1. Convert with **Counting build** ticked and send it to the phone. This build runs slower: it counts every
+   branch and call. The log says `[pgo] counting build`.
+2. Play the parts you want fast for a few minutes, then close the game. The counts are saved every 30 s and at
+   exit to `/sdcard/CellNative/profiles/<ID>.profraw`.
+3. Convert again **without** Counting build, with the phone connected. The converter fetches the counts, adds
+   them to `<CellNative>/profiles/<ID>.profdata`, and compiles all of the game's code with them. Later converts
+   keep using that file; delete it to stop. Another counting build adds more play data to it.
+
+Both converts recompile all of the game's code.

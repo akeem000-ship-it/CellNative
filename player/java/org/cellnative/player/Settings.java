@@ -114,6 +114,13 @@ final class Settings {
                     "CellNative/profiles/" + g.id + ".txt");
             e.append("CELLNATIVE_PROFILE=1\n").append("CELLNATIVE_PROFILE_FILE=").append(f.getAbsolutePath()).append('\n');
         }
+        if (g != null) {
+            // Where a counting build (converter option, profile-guided optimisation) saves its play
+            // data; the next Convert fetches it. A normal build ignores this.
+            java.io.File pgo = new java.io.File(android.os.Environment.getExternalStorageDirectory(),
+                    "CellNative/profiles/" + g.id + ".profraw");
+            e.append("CELLNATIVE_PGO_FILE=").append(pgo.getAbsolutePath()).append('\n');
+        }
         // Game page > Storage > Extra settings: NAME=value lines for troubleshooting (this game only)
         if (g != null) for (String line : g.settings.optString(EXTRA).split("\n")) {
             line = line.trim();

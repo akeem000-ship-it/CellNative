@@ -1228,7 +1228,7 @@ index 623f285..6012689 100644
          e->residency == c->dcache_residency && e->image == c->image_id &&
          e->ovl == c->resident_ovl && e->task == c->resident_task) {
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
-index 859aa6b..49347a5 100644
+index 859aa6b..66bd718 100644
 --- a/runtime/spu/spu_context.h
 +++ b/runtime/spu/spu_context.h
 @@ -179,6 +179,32 @@ typedef struct spu_channel {
@@ -1264,7 +1264,7 @@ index 859aa6b..49347a5 100644
  typedef struct spu_context {
      /* 128 general-purpose 128-bit registers */
      SPU_ALIGN16 u128 gpr[128];
-@@ -439,6 +465,19 @@ typedef struct spu_context {
+@@ -439,6 +465,25 @@ typedef struct spu_context {
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1281,9 +1281,105 @@ index 859aa6b..49347a5 100644
 +    uint32_t dma_rep_ea, dma_rep_lsa, dma_rep_n;   /* repeated-transfer guard (mfc_submit) */
 +    unsigned long long dma_rep_since;
 +    spu_dcache_ent dcache[SPU_DCACHE_SLOTS];        /* dispatch cache (spu_lifted_lookup) */
++    /* Pending cross-function transfer (g_spu_trampoline_fn) and the ring of the
++     * last hop targets (g_spu_pch): per context, not thread-local. See the
++     * macros after their declarations below. */
++    void (*tramp_fn)(struct spu_context*);
++    uint32_t pch[8];
++    unsigned pch_n;
  } spu_context;
  
  /* event_status is written from more than one host thread: the SPU's own
+@@ -915,6 +960,22 @@ extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+ extern SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
+ extern SPU_THREAD_LOCAL unsigned g_spu_pch_n;
+ 
++/* Code that names these with a `ctx` in scope uses that context's own slots:
++ * lifted SPU code reads the pending transfer after every call and writes it on
++ * every cross-function branch, and in an Android app library each thread-local
++ * access is a call into the dynamic linker. Every reader and writer runs the
++ * context it names, so a nested context on the same host thread keeps its own
++ * pending transfer. The macros below that take a context (SPU_DRAIN, SPU_RET,
++ * SPU_DIRECT, ...) use their argument's slots directly. */
++#  if defined(__cplusplus)
++#    define SPU__CTXP(c) (c)
++#  else   /* a context named by value (test harnesses) works too */
++#    define SPU__CTXP(c) _Generic((c), spu_context: &(c), default: (c))
++#  endif
++#define g_spu_trampoline_fn (SPU__CTXP(ctx)->tramp_fn)
++#define g_spu_pch           (SPU__CTXP(ctx)->pch)
++#define g_spu_pch_n         (SPU__CTXP(ctx)->pch_n)
++
+ /* Central per-transfer hooks (stubbed in spu_drain.c until their milestones). */
+ void yz_lockstep_tick(spu_context* ctx);             /* round-robin token gate */
+ void spu_task_launch_check(spu_context* ctx, void* fn); /* SPURS task-launch    */
+@@ -1014,7 +1075,7 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+  * none remain. The one central hook site for the faithful execution model. */
+ #define SPU_DRAIN(ctx) do {                                    \
+         spu_depth_guard_check(ctx);                            \
+-        while (g_spu_trampoline_fn) {                           \
++        while ((ctx)->tramp_fn) {                           \
+             /* SPU_TAILRET=1: a pending transfer whose target equals the   \
+              * link register IS a return. SPU_RET only recognises `bi $r0`;\
+              * code returning through another register (`bi $r6`, r6 = the \
+@@ -1025,11 +1086,11 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+             if (spu_tailret_enabled() && (ctx)->host_depth > 0 &&          \
+                 (((uint32_t)(ctx)->pc & SPU_LS_MASK) ==                    \
+                  ((ctx)->gpr[0]._u32[0] & SPU_LS_MASK))) {                 \
+-                g_spu_trampoline_fn = 0;                                   \
++                (ctx)->tramp_fn = 0;                                   \
+                 break;                                                     \
+             }                                                              \
+-            void (*_tf)(spu_context*) = g_spu_trampoline_fn;    \
+-            g_spu_trampoline_fn = 0;                            \
++            void (*_tf)(spu_context*) = (ctx)->tramp_fn;    \
++            (ctx)->tramp_fn = 0;                            \
+             spu_drain_hop((ctx), _tf);                          \
+             if ((ctx)->int_enable &&                            \
+                 ((ctx)->event_status & (ctx)->event_mask))      \
+@@ -1038,7 +1099,7 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+                      (ctx)->int_enable)                         \
+                 spu_irqwait_diag(ctx);                         \
+             spu_pchist_tick(ctx);                              \
+-            g_spu_pch[g_spu_pch_n++ & 7u] =                    \
++            (ctx)->pch[(ctx)->pch_n++ & 7u] =                    \
+                 (uint32_t)((ctx)->pc & SPU_LS_MASK);           \
+             _tf(ctx);                                          \
+         }                                                      \
+@@ -1073,13 +1134,13 @@ void spu_direct_init(void);
+             (ctx)->steps && !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&    \
+             !((ctx)->int_enable && ((ctx)->event_status & (ctx)->event_mask))) \
+             __attribute__((musttail)) return FN(ctx);                         \
+-        g_spu_trampoline_fn = FN;                                             \
++        (ctx)->tramp_fn = FN;                                             \
+         return;                                                               \
+     } while (0)
+ #else
+ #define SPU_DIRECT(ctx, PC, FN) do {                                          \
+         (ctx)->pc = (PC);                                                     \
+-        g_spu_trampoline_fn = FN;                                             \
++        (ctx)->tramp_fn = FN;                                             \
+         return;                                                               \
+     } while (0)
+ #endif
+@@ -1091,7 +1152,7 @@ void spu_direct_init(void);
+ #define SPU_RET(ctx) do {                                      \
+         (ctx)->pc = (ctx)->gpr[0]._u32[0];                     \
+         if ((ctx)->host_depth == 0)                            \
+-            g_spu_trampoline_fn = spu_indirect_branch;         \
++            (ctx)->tramp_fn = spu_indirect_branch;         \
+         return;                                                \
+     } while (0)
+ 
+@@ -1101,7 +1162,7 @@ void spu_direct_init(void);
+  * the guest is going, and spu_drain_call's return-address check can then
+  * never match -- it restarts dispatch from r0's stale value instead. Same
+  * host-frame return as SPU_RET, publishing the register actually branched. */
+-#define SPU_RET_REG(ctx, n) do {                                       (ctx)->pc = (ctx)->gpr[n]._u32[0];                             if ((ctx)->host_depth == 0)                                        g_spu_trampoline_fn = spu_indirect_branch;                 return;                                                    } while (0)
++#define SPU_RET_REG(ctx, n) do {                                       (ctx)->pc = (ctx)->gpr[n]._u32[0];                             if ((ctx)->host_depth == 0)                                        (ctx)->tramp_fn = spu_indirect_branch;                 return;                                                    } while (0)
+ 
+ #ifdef __cplusplus
+ } /* extern "C" */
 diff --git a/runtime/spu/spu_dma.h b/runtime/spu/spu_dma.h
 index b68b18e..4863410 100644
 --- a/runtime/spu/spu_dma.h
@@ -1310,6 +1406,221 @@ index b68b18e..4863410 100644
        static uint32_t s_limit = 0; static unsigned long long s_secs, s_backoff_ms;
        extern unsigned long long ps3_ms_now(void);
        if (!s_limit) { const char* e = getenv("SPU_DMA_REPEAT_LIMIT");
+diff --git a/runtime/spu/spu_drain.c b/runtime/spu/spu_drain.c
+index 077a1b9..953a164 100644
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -28,9 +28,19 @@ typedef struct spu_irq_frame {
+ } spu_irq_frame;
+ 
+ /* Pending cross-function transfer target for this host thread's SPU context. */
++/* (Kept for SPU_TRAMP_TLS builds and old objects; normal builds use ctx->tramp_fn.) */
++#pragma push_macro("g_spu_trampoline_fn")
++#pragma push_macro("g_spu_pch")
++#pragma push_macro("g_spu_pch_n")
++#undef g_spu_trampoline_fn
++#undef g_spu_pch
++#undef g_spu_pch_n
+ SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;
+ SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
+ SPU_THREAD_LOCAL unsigned g_spu_pch_n;
++#pragma pop_macro("g_spu_pch_n")
++#pragma pop_macro("g_spu_pch")
++#pragma pop_macro("g_spu_trampoline_fn")
+ 
+ /* yz_lockstep_tick now has its real body in spu_lockstep.c (milestone 2). */
+ 
+diff --git a/runtime/spu/tests/spu_interp_diff_test.c b/runtime/spu/tests/spu_interp_diff_test.c
+index 3e86c0e..258773e 100644
+--- a/runtime/spu/tests/spu_interp_diff_test.c
++++ b/runtime/spu/tests/spu_interp_diff_test.c
+@@ -61,7 +61,7 @@ void spu_spurs_taskset_syscall(spu_context* c) { (void)c; }
+ void spu_trace_pc(spu_context* c, uint32_t pc) { (void)c; (void)pc; }
+ /* SPU_DIFF_SHOW=N: print up to N mismatches per op (default 3). */
+ static int show_limit(void) { static int n = -1; if (n < 0) { const char* e = getenv("SPU_DIFF_SHOW"); n = e ? atoi(e) : 3; } return n; }
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;   /* lifted cases' tail dispatch */
++/* lifted cases' tail dispatch: g_spu_trampoline_fn is a spu_context field (spu_context.h) */
+ uint8_t* vm_base = 0;   /* SPU_INTERP_XFER_LOG reads guest memory; never armed here */
+ void spu_ls_watch_slow(uint32_t l, int w, const uint8_t* p, uint32_t pc, uint32_t lr) { (void)l;(void)w;(void)p;(void)pc;(void)lr; }
+ 
+diff --git a/runtime/spu/tests/test_spu_drain_launch.c b/runtime/spu/tests/test_spu_drain_launch.c
+index f2a1d36..d45787e 100644
+--- a/runtime/spu/tests/test_spu_drain_launch.c
++++ b/runtime/spu/tests/test_spu_drain_launch.c
+@@ -48,27 +48,27 @@ static void release_context(spu_context* c)
+ }
+ static void to_return(spu_context* c)
+ {
+-    c->pc=c->gpr[6]._u32[0];g_spu_trampoline_fn=spu_indirect_branch;
++    c->pc=c->gpr[6]._u32[0];c->tramp_fn=spu_indirect_branch;
+ }
+ static void nested_leaf(spu_context* c)
+ {
+-    CHECK(c->steps==3);c->pc=0x1010;g_spu_trampoline_fn=spu_indirect_branch;
++    CHECK(c->steps==3);c->pc=0x1010;c->tramp_fn=spu_indirect_branch;
+ }
+ static void nested_first(spu_context* c)
+ {
+-    CHECK(c->steps==2);c->pc=0x1008;g_spu_trampoline_fn=nested_leaf;
++    CHECK(c->steps==2);c->pc=0x1008;c->tramp_fn=nested_leaf;
+ }
+ static void final_leaf(spu_context* c)
+ {
+     CHECK(c->steps==4 && c->drain_ret_pc==0x101c);
+     CHECK(c->lockstep_quantum_ctr==1);g_yz_lockstep_on=0;
+     CHECK(g_pm_flow_n==1 && g_pm_flow_buf[0]==0x1014);
+-    g_pm_flow_ctx=0;c->pc=0x101c;g_spu_trampoline_fn=spu_indirect_branch;
++    g_pm_flow_ctx=0;c->pc=0x101c;c->tramp_fn=spu_indirect_branch;
+ }
+ static void async_entry(spu_context* c)
+ {
+     c->pc=0x3000;c->gpr[6]=spu_link(0x3010);
+-    g_spu_trampoline_fn=to_return;spu_drain_call(c,0x3010);
++    c->tramp_fn=to_return;spu_drain_call(c,0x3010);
+     CHECK(c->steps==1);spu_halt(c);
+ }
+ static void outer(spu_context* c)
+@@ -78,25 +78,25 @@ static void outer(spu_context* c)
+     uint8_t* ls=calloc(1,SPU_LS_SIZE);CHECK(ls!=NULL);raw->ls=ls;
+     raw->pc=0x2000;spu_task_launch_check(raw,(void*)to_return);
+     CHECK(raw->steps==1);
+-    c->pc=0x1004;g_spu_trampoline_fn=nested_first;spu_drain_call(c,0x1010);
++    c->pc=0x1004;c->tramp_fn=nested_first;spu_drain_call(c,0x1010);
+     CHECK(c->drain_ret_pc==0x101c);   /* #510: the enclosing drain's return pc again */
+     raw->pc=0x2004;raw->gpr[6]=spu_link(0x2010);
+-    g_spu_trampoline_fn=to_return;spu_drain_call(raw,0x2010);CHECK(raw->steps==2);
++    raw->tramp_fn=to_return;spu_drain_call(raw,0x2010);CHECK(raw->steps==2);
+     free(ls);raw->ls=raw->ls_store;release_context(raw);
+     spu_context* async=make_context(903);
+     CHECK(spu_run_with_halt(async_entry,async)==1);CHECK(async->steps==1);
+     release_context(async);
+     g_pm_flow_n=0;g_pm_flow_ctx=c;
+     g_yz_lockstep_on=1; /* Must be observed on the next hop, not cached off. */
+-    c->pc=0x1014;g_spu_trampoline_fn=final_leaf;
++    c->pc=0x1014;c->tramp_fn=final_leaf;
+ }
+ static void context_history(void)
+ {
+     g_yz_lockstep_on=0;
+     spu_context* c=make_context(901);c->pc=0x1000;
+-    g_spu_trampoline_fn=outer;spu_drain_call(c,0x101c);
++    c->tramp_fn=outer;spu_drain_call(c,0x101c);
+     const uint32_t want[]={0x1000,0x2000,0x1004,0x1008,0x2004,0x3000,0x1014};
+-    history(want,7);CHECK(c->steps==4 && !g_spu_trampoline_fn);
++    history(want,7);CHECK(c->steps==4 && !c->tramp_fn);
+     release_context(c);
+ }
+ static void macro_target(spu_context* c)
+@@ -109,7 +109,7 @@ static void checkpoint_paths(void)
+     g_yz_lockstep_on=1;
+     spu_task_launch_check(c,(void*)macro_target);
+     CHECK(c->steps==1 && c->lockstep_quantum_ctr==0); /* launch-only ABI */
+-    c->pc=0x9004;g_spu_trampoline_fn=macro_target;SPU_DRAIN(c);
++    c->pc=0x9004;c->tramp_fn=macro_target;SPU_DRAIN(c);
+     CHECK(c->steps==2 && c->lockstep_quantum_ctr==1);
+     spu_drain_hop(c,macro_target);
+     CHECK(c->steps==3 && c->lockstep_quantum_ctr==2);
+@@ -125,26 +125,26 @@ static void irq_resume(spu_context* c)
+     CHECK(c->gpr[13]._u32[0]==0x12345678 && c->gpr[15]._u32[0]==0xabcdef01);
+     CHECK(!memcmp(c->gpr,irq_expected,sizeof irq_expected));
+     CHECK(c->int_enable && !c->irq_saved && !c->irq_frame && !c->event_status);
+-    c->pc=0x4110;g_spu_trampoline_fn=spu_indirect_branch;
++    c->pc=0x4110;c->tramp_fn=spu_indirect_branch;
+ }
+ static void deep_iret(spu_context* c)
+ {
+     CHECK(c->irq_frame && c->irq_saved && c->host_depth==4);
+     memset(c->gpr,0xa5,sizeof c->gpr);
+     c->event_status=0;c->int_enable=1;c->pc=c->srr0;
+-    g_spu_trampoline_fn=spu_indirect_branch;
++    c->tramp_fn=spu_indirect_branch;
+ }
+ static void irq_handler(spu_context* c)
+ {
+     ++irq_count;CHECK(!c->int_enable && c->srr0==0x4104 && c->irq_frame);
+-    c->host_depth+=2;c->pc=0x8004;g_spu_trampoline_fn=deep_iret;
++    c->host_depth+=2;c->pc=0x8004;c->tramp_fn=deep_iret;
+     spu_drain_call(c,0x8008);
+     ++stale_handler; /* iret must longjmp to the original drain, not return. */
+ }
+ static void irq_start(spu_context* c)
+ {
+     if(c->gpr[9]._u32[0])c->event_status=1;else c->int_enable=1;
+-    c->pc=0x4104;g_spu_trampoline_fn=spu_indirect_branch;
++    c->pc=0x4104;c->tramp_fn=spu_indirect_branch;
+ }
+ static void dynamic_irq(unsigned raises_event)
+ {
+@@ -157,7 +157,7 @@ static void dynamic_irq(unsigned raises_event)
+     memcpy(irq_expected,c->gpr,sizeof irq_expected);
+     spu_ls_write32(c,0,0x30100000u); /* BRA 0x8000 */
+     irq_count=stale_handler=irq_finished=0;
+-    g_spu_trampoline_fn=irq_start;spu_drain_call(c,0x4110);
++    c->tramp_fn=irq_start;spu_drain_call(c,0x4110);
+     CHECK(irq_count==1 && !stale_handler && irq_finished==1 && c->steps==5);
+     const uint32_t want[]={0x4100,0x4104,0x8004,0x4104,0x4104};history(want,5);
+     CHECK(!c->irq_frame && !c->drain_ret_pc);
+@@ -172,16 +172,16 @@ static void reset_bridge(spu_context* c)
+ {
+     /* Late registration while both owning drains are already active. */
+     spu_register_stack_reset_entry(0x5004,905);
+-    c->pc=0x5004;g_spu_trampoline_fn=reset_target;
++    c->pc=0x5004;c->tramp_fn=reset_target;
+ }
+ static void reset_inner(spu_context* c)
+ {
+-    c->host_depth=3;c->pc=0x5000;g_spu_trampoline_fn=reset_bridge;
++    c->host_depth=3;c->pc=0x5000;c->tramp_fn=reset_bridge;
+     spu_drain_call(c,0x5010);++stale_reset;
+ }
+ static void reset_outer(spu_context* c)
+ {
+-    c->host_depth=1;c->pc=0x4ff0;g_spu_trampoline_fn=reset_inner;
++    c->host_depth=1;c->pc=0x4ff0;c->tramp_fn=reset_inner;
+     spu_drain_call(c,0x5014);++stale_reset;
+ }
+ static void stack_reset(void)
+@@ -195,11 +195,11 @@ static unsigned zero_entries,zero_later;
+ static void zero_again(spu_context* c) {++zero_later;spu_halt(c);}
+ static void zero_entry(spu_context* c)
+ {
+-    ++zero_entries;CHECK(c->steps==1);c->pc=0;g_spu_trampoline_fn=zero_again;
++    ++zero_entries;CHECK(c->steps==1);c->pc=0;c->tramp_fn=zero_again;
+ }
+ static void zero_outer(spu_context* c)
+ {
+-    c->pc=0;g_spu_trampoline_fn=zero_entry;spu_drain_call(c,0x6010);
++    c->pc=0;c->tramp_fn=zero_entry;spu_drain_call(c,0x6010);
+ }
+ static void ls0_completion(void)
+ {
+@@ -212,7 +212,7 @@ static DWORD WINAPI thread_history(LPVOID arg)
+     const uint32_t pc=(uint32_t)(uintptr_t)arg;
+     uint32_t got[32]={0};CHECK(spu_recent_pcs(got,32)==0);
+     spu_context* c=make_context(907);c->pc=pc;c->gpr[6]=spu_link(pc+4);
+-    g_spu_trampoline_fn=to_return;spu_drain_call(c,pc+4);
++    c->tramp_fn=to_return;spu_drain_call(c,pc+4);
+     CHECK(spu_recent_pcs(got,32)==1 && got[0]==pc && c->steps==1);
+     release_context(c);return 0;
+ }
+@@ -222,7 +222,7 @@ static int armed_lockstep(void)
+     spu_context* c=make_context(908);
+     for (unsigned i=0;i<2;++i) {
+         c->pc=0x7100+4*i;c->gpr[6]=spu_link(c->pc+4);
+-        g_spu_trampoline_fn=to_return;spu_drain_call(c,c->pc+4);
++        c->tramp_fn=to_return;spu_drain_call(c,c->pc+4);
+         /* Below the quantum: no scheduler participant is needed, but every
+          * real owning-drain hop must advance the enabled lockstep counter. */
+         CHECK(c->lockstep_quantum_ctr==i+1 && c->steps==i+1);
+@@ -242,7 +242,7 @@ static void resume_entry(spu_context* c) { c->pc=0xA10; }   /* nothing queued, p
+ static void resume_driver(spu_context* c)
+ {
+     c->host_depth=3;   /* lifted host frames below this drain */
+-    g_spu_trampoline_fn=resume_entry;spu_drain_call(c,0xB00);
++    c->tramp_fn=resume_entry;spu_drain_call(c,0xB00);
+     CHECK(0); /* the drain must halt or unwind, not return */
+ }
+ static void resident_span_resume(void)
 diff --git a/runtime/spu/tests/test_spu_idle_backoff.c b/runtime/spu/tests/test_spu_idle_backoff.c
 new file mode 100644
 index 0000000..6016e83
@@ -2006,6 +2317,27 @@ index 6a6d9d9..14e2ae3 100644
          print(f"{'Wrote' if hdr_new else 'Unchanged'} {header_path}")
          print(f"Wrote {len(paths)} source chunks: "
                f"{os.path.basename(paths[0])} .. {os.path.basename(paths[-1])}")
+diff --git a/tools/spu_lift_selftest.py b/tools/spu_lift_selftest.py
+index dd9e4b3..797efad 100644
+--- a/tools/spu_lift_selftest.py
++++ b/tools/spu_lift_selftest.py
+@@ -98,7 +98,7 @@ void spu_halt(spu_context* c){ (void)c; }
+ /* The lifter grew references to these runtime hooks, and the standalone driver
+  * did not follow -- the validation has not linked since. Stub them so the test
+  * runs again; none affect the arithmetic being checked. */
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;
++/* g_spu_trampoline_fn is a spu_context field (spu_context.h); no thread-local stub */
+ int g_wws_read_probe = 0;
+ int g_wws_code_probe = 0;
+ void yz_lockstep_tick(spu_context* c){ (void)c; }
+@@ -109,6 +109,7 @@ void spu_img_restore(spu_context* c, int32_t s){ (void)c; (void)s; }
+ /* Calls return through the trampoline: run it until the callee's `bi $lr`
+  * lands back on the return address (the runtime's drain, minus interrupts). */
+ void spu_drain_call(spu_context* c, uint32_t ret){
++    spu_context* ctx = c;
+     while (g_spu_trampoline_fn) {
+         if (g_spu_trampoline_fn == spu_indirect_branch && (c->pc & 0x3FFFF) == (ret & 0x3FFFF))
+             { g_spu_trampoline_fn = 0; return; }
 diff --git a/tools/spu_program_pipeline.py b/tools/spu_program_pipeline.py
 index 69fc759..59cf0ed 100644
 --- a/tools/spu_program_pipeline.py
@@ -2328,8 +2660,29 @@ index 0000000..7c257fa
 +    assert "[spu] idle-poll back-off on" in err, err
 +    err = run(binary, tmp, "off", extra={"SPU_IDLE_BACKOFF": "0"})
 +    assert "idle-poll back-off on" not in err, err
+diff --git a/tools/test_spu_lifter_merge_chunks.py b/tools/test_spu_lifter_merge_chunks.py
+index 4cb7161..28fde58 100644
+--- a/tools/test_spu_lifter_merge_chunks.py
++++ b/tools/test_spu_lifter_merge_chunks.py
+@@ -55,7 +55,7 @@ DRIVER = r'''
+ #include "lifted.h"
+ #include <assert.h>
+ #include <stdio.h>
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
++/* g_spu_trampoline_fn is a spu_context field (spu_context.h); no thread-local stub */
+ volatile int g_spu_direct = 0;              /* SPU_DIRECT off: every hop drains */
+ uint8_t g_spu_stack_reset_hint[1024];
+ static int returned;
+@@ -63,6 +63,7 @@ void spu_indirect_branch(spu_context* ctx) { (void)ctx; returned = 1; }
+ void spu_register_function(uint32_t addr, void (*fn)(spu_context*)) { (void)addr; (void)fn; }
+ int main(void) {
+     static spu_context c;
++    spu_context* ctx = &c;
+     uint32_t taken_at = 0;
+     c.int_enable = 1; c.event_mask = 1; c.event_status = 1;
+     spu_func_00000000(&c);
 diff --git a/tools/test_spu_program_pipeline.py b/tools/test_spu_program_pipeline.py
-index cdfa2ad..614d0ae 100644
+index cdfa2ad..1d19231 100644
 --- a/tools/test_spu_program_pipeline.py
 +++ b/tools/test_spu_program_pipeline.py
 @@ -91,9 +91,43 @@ class Pipeline(unittest.TestCase):
@@ -2378,3 +2731,34 @@ index cdfa2ad..614d0ae 100644
              with self.subTest(status=status):
                  result = self.run_pipeline(('input.bin', blob))
                  self.assertNotEqual(result.returncode, 0)
+@@ -224,7 +258,7 @@ class Pipeline(unittest.TestCase):
+                 control = (
+                     '#include "spu_workload.h"\n#include <assert.h>\n'
+                     'extern void spu_register_all(void);\n'
+-                    'SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);\n'
++                    '/* g_spu_trampoline_fn: a spu_context field */\n'
+                     'void spu_indirect_branch(spu_context* ctx) { (void)ctx; assert(0); }\n'
+                     'unsigned char image[] = {' + byte_list + '};\n'
+                     'int main(void) { unsigned char ls[SPU_LS_SIZE] = {0}; uint32_t entry;\n'
+@@ -280,7 +314,7 @@ class Pipeline(unittest.TestCase):
+             '#include "spu_workload.h"\n#include <assert.h>\n'
+             'extern void spu_register_all(void);\n'
+             'extern spu_lifted_entry_fn spu_lookup(uint32_t, int);\n'
+-            'SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);\n'
++            '/* g_spu_trampoline_fn: a spu_context field */\n'
+             'void spu_indirect_branch(spu_context* ctx) { (void)ctx; assert(0); }\n'
+             'int main(void) { spu_register_all();\n' + '\n'.join(body) + '\nreturn 0; }\n')
+         # Minimal consumer uses the same CMake generation helper as the template.
+diff --git a/tools/test_spu_smc_lqa_stqa.py b/tools/test_spu_smc_lqa_stqa.py
+index a321418..473c54f 100644
+--- a/tools/test_spu_smc_lqa_stqa.py
++++ b/tools/test_spu_smc_lqa_stqa.py
+@@ -46,7 +46,7 @@ HARNESS = r'''
+ #include "spu_helpers.h"
+ #include "spu_interp.h"
+ 
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
++/* g_spu_trampoline_fn is a spu_context field (spu_context.h); no thread-local stub */
+ int g_spu_ls_watch_n = 0;   /* LS watch off */
+ void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc, uint32_t lr)
+ { (void)lsa; (void)is_write; (void)p; (void)pc; (void)lr; }

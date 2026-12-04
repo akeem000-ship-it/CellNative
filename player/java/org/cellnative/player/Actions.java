@@ -76,13 +76,17 @@ final class Actions {
         return g.sourcePresent() && (hasAccess() || !g.needsSource());
     }
 
-    /** Whether /proc/cpuinfo lists a processor feature ("atomics"); true when it cannot be read. */
+    /** Whether every core in /proc/cpuinfo lists a processor feature ("atomics"); true when it cannot be read. */
     static boolean cpuHas(String feature) {
         try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
             String line;
-            while ((line = r.readLine()) != null)
-                if (line.startsWith("Features"))
-                    return (" " + line.substring(line.indexOf(':') + 1) + " ").contains(" " + feature + " ");
+            boolean any = false;
+            while ((line = r.readLine()) != null) {
+                if (!line.startsWith("Features")) continue;
+                any = true;
+                if (!(" " + line.substring(line.indexOf(':') + 1) + " ").contains(" " + feature + " ")) return false;
+            }
+            return true;
         } catch (Exception ignored) {
         }
         return true;
@@ -123,6 +127,15 @@ final class Actions {
         if ("armv8.2".equals(Library.packInfo(a, g.id).optString("cpu")) && !cpuHas("atomics")) {
             toast(a, "This phone's processor is too old for this pack (it needs ARMv8.2).");
             return;
+        }
+        // A pack tuned for one phone ("Tune for the connected phone") lists what it needs.
+        org.json.JSONArray need = Library.packInfo(a, g.id).optJSONArray("cpu_features");
+        if (need != null) for (int k = 0; k < need.length(); k++) {
+            if (!cpuHas(need.optString(k))) {
+                toast(a, "This pack was tuned for a different phone's processor. Convert it again with this "
+                        + "phone connected, or with \"Tune for the connected phone\" off.");
+                return;
+            }
         }
         g.lastPlayed = System.currentTimeMillis();
         try { Library.put(a, g); } catch (Exception ignored) { }

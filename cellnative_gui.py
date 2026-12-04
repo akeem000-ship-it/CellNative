@@ -172,6 +172,10 @@ class App:
         ttk.Checkbutton(o, text="Maximum optimization: all game code compiled at full speed settings "
                                "(takes several hours, good for an overnight run)",
                         variable=self.max_opt).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.tune_phone = tk.BooleanVar(value=bool(self.settings.get("tune_phone")))
+        ttk.Checkbutton(o, text="Tune for the connected phone: build for its exact processor "
+                               "(the pack then only runs on that chip or newer; recompiles everything once)",
+                        variable=self.tune_phone).grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
         # Not remembered between runs: a counting build is a one-off step.
         self.counting = tk.BooleanVar(value=False)
         ttk.Checkbutton(o, text="Counting build (profile-guided optimization, step 1): plays slower and counts "
@@ -417,6 +421,8 @@ class App:
 
         max_opt, send_after, counting = self.max_opt.get(), self.send_after.get(), self.counting.get()
         self.settings["max_opt"], self.settings["send_after"] = max_opt, send_after
+        tune_phone = self.tune_phone.get()
+        self.settings["tune_phone"] = tune_phone
         try:
             self._save_settings()
         except Exception:
@@ -425,7 +431,7 @@ class App:
         def job(rep):
             pack, stats, info = cn.convert(g["source_path"], elf=chosen_elf, rap=rap, disc_key=g.get("disc_key"),
                                            output_dir=self.out_dir.get(), jobs=jobs, no_spu=self.no_spu.get(),
-                                           rep=rep, max_opt=max_opt and not counting, pgo_generate=counting)
+                                           rep=rep, max_opt=max_opt and not counting, pgo_generate=counting, tune_phone=tune_phone)
             if send_after:
                 try:
                     cn.send_to_phone(pack, info, rep)

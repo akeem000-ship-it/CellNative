@@ -50,6 +50,13 @@ game's functions are direct branches instead of going through PLT stubs.
    (an overnight build).
 3. Send the log (game page > Share log) with the `[prof]`, `[cpu]` and `[spu-idle]` lines when asking for help.
 
+### Tune for the connected phone
+
+With **Tune for the connected phone** ticked (and the phone connected by USB), the converter reads the
+phone's processor features and builds the game's code for exactly that chip instead of for any phone from
+2018 on. Expect a few percent. The pack then only starts on phones with the same features or newer (the app
+says so instead of crashing), and switching the option recompiles all of the game's code once.
+
 ### Profile-guided optimisation (PGO)
 
 The compiler does best when it knows which branches a game takes and which calls are hot.

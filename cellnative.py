@@ -1231,10 +1231,85 @@ def _build_where(stamp_path):
 # The default, ARMv8.0, makes each atomic operation (locks, counters, reservations) a call to a
 # helper that checks the chip at run time; v8.2 uses the single instruction in line.
 CPU_FLAGS = "-march=armv8.2-a"
+# "Tune for the connected phone": extra instruction sets clang may use, by the name
+# /proc/cpuinfo gives each (all must be present), and the architecture level they add up to.
+_TUNE_EXTRAS = [("asimddp", "+dotprod"), ("lrcpc", "+rcpc"), ("i8mm", "+i8mm"), ("bf16", "+bf16")]
+_TUNE_LEVELS = [("armv8.3-a", ["jscvt", "fcma", "paca"]), ("armv8.4-a", ["flagm", "dit", "ilrcpc"]),
+                ("armv8.5-a", ["flagm2", "frint", "sb", "ssbs"])]
+# Scheduling model by CPU part (ARM cores; newer ones use the nearest model this clang knows).
+_TUNE_ARM = {0xd85: (9, "cortex-x4"), 0xd82: (9, "cortex-x4"), 0xd4e: (8, "cortex-x3"), 0xd48: (7, "cortex-x2"),
+             0xd44: (6, "cortex-x1"), 0xd87: (5, "cortex-a720"), 0xd81: (5, "cortex-a720"), 0xd4d: (4, "cortex-a715"),
+             0xd47: (3, "cortex-a710"), 0xd41: (2, "cortex-a78"), 0xd0d: (1, "cortex-a77"), 0xd0b: (0, "cortex-a76")}
+
+
+def cpu_flags_from_cpuinfo(text):
+    """(compiler flags, cpuinfo features the pack then needs, description) for a phone's
+    /proc/cpuinfo, or None if it is not an ARMv8.2 chip. Only what every core lists is used
+    (big and little cores can differ). SVE/SME are left alone: little gain for this code."""
+    feats, parts = None, set()
+    impl = part = None
+    for line in text.splitlines():
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip()
+        if k == "Features":
+            f = set(v.split())
+            feats = f if feats is None else feats & f
+        elif k == "CPU implementer":
+            impl = int(v, 0)
+        elif k == "CPU part":
+            part = int(v, 0)
+            parts.add((impl, part))
+    if not feats or "atomics" not in feats:
+        return None
+    arch, need = "armv8.2-a", ["atomics"]
+    for name, req in _TUNE_LEVELS:
+        if not all(r in feats for r in req):
+            break
+        arch, need = name, need + req
+    extras = ""
+    for feat, flag in _TUNE_EXTRAS:
+        if feat in feats:
+            extras += flag
+            need.append(feat)
+    if "fphp" in feats and "asimdhp" in feats:
+        extras += "+fp16"
+        need += ["fphp", "asimdhp"]
+    tune = None
+    best = max((_TUNE_ARM[p] for i, p in parts if i == 0x41 and p in _TUNE_ARM), default=None)
+    if best:
+        tune = best[1]
+    elif any(i == 0x51 for i, _ in parts):
+        tune = "cortex-x4"          # Qualcomm Oryon: no model of its own in this clang; the widest one
+    flags = f"-march={arch}{extras}" + (f" -mtune={tune}" if tune else "")
+    return flags, sorted(set(need)), f"{arch}{extras}" + (f", scheduled like {tune}" if tune else "")
+
+
+def phone_cpu(tc, rep):
+    """cpu_flags_from_cpuinfo for the one phone connected by USB, or None (generic build)."""
+    try:
+        out = _adb(tc, ["devices"], check=False, timeout=15)
+        devices = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("\tdevice") or l.strip().endswith(" device")]
+        if len(devices) != 1:
+            rep.log("Tune for the connected phone: no phone (or more than one) is connected by USB; "
+                    "building for any phone from 2018 on instead.")
+            return None
+        got = cpu_flags_from_cpuinfo(_adb(tc, ["shell", "cat", "/proc/cpuinfo"], check=False, timeout=15))
+        model = _adb(tc, ["shell", "getprop", "ro.product.model"], check=False, timeout=15).strip()
+    except Exception as e:
+        rep.log(f"Tune for the connected phone: could not read the phone's processor ({e}); building for any phone.")
+        return None
+    if not got:
+        rep.log("Tune for the connected phone: this phone's processor was not recognised; building for any phone.")
+        return None
+    rep.log(f"Tuned for the connected phone ({model or 'unknown model'}): {got[2]}. "
+            "This pack will only start on phones with the same processor features or newer.")
+    return got
+
+
 PGO_USE_FLAGS = "-Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
 
 
-def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False, pgo=("off", None)):
+def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False, pgo=("off", None), cpu=None):
     proj = make_project(tc, work, max_opt)
     build = os.path.join(work, "build-android")
     cfg = [tc.cmake(), "-S", proj, "-B", build, "-G", "Ninja",
@@ -1255,7 +1330,7 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False,
     mode, prof = pgo
     flags = ("-fprofile-generate" if mode == "generate"
              else f'-fprofile-use="{fwd(prof)}" {PGO_USE_FLAGS}' if mode == "use" else "")
-    flags = (CPU_FLAGS + " " + flags).strip()
+    flags = ((cpu[0] if cpu else CPU_FLAGS) + " " + flags).strip()
     link = "-fprofile-generate" if mode == "generate" else ""
     cfg += [f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_SHARED_LINKER_FLAGS={link}"]
     cfg += (["-DPORT_ENABLE_SPU=ON", "-DPORT_SPU_INPUTS=" + ";".join(fwd(s) for s in spu_inputs)]
@@ -1482,7 +1557,7 @@ def build_phone_app(tc, rep, log=None):
     return out
 
 
-def make_pack(out_path, *, title, title_id, version, libmain, elf, icon, info, rep):
+def make_pack(out_path, *, title, title_id, version, libmain, elf, icon, info, rep, cpu=None):
     """A .cnpack: the game's code for the phone, plus what the library shows. The game's own
     files are not in it: the phone reads them where they sit (folder or .iso)."""
     rep.stage("Writing the pack")
@@ -1494,6 +1569,8 @@ def make_pack(out_path, *, title, title_id, version, libmain, elf, icon, info, r
         "elf_sha256": sha256(elf), "built": time.strftime("%Y-%m-%d %H:%M"),
         "cpu": "armv8.2",      # see CPU_FLAGS; the app refuses to start it on an older chip
     }
+    if cpu:                # tuned for one phone: the features the app checks before starting it
+        meta["cpu_features"] = cpu[1]
     if info and info.get("disc_key"):
         meta["disc_key"] = info["disc_key"]
     tmp_icon = out_path + ".icon.png"
@@ -1609,7 +1686,7 @@ def _prepare(rep):
 
 
 def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jobs=None, no_spu=False,
-            title=None, build_type="Release", rep=None, max_opt=False, pgo_generate=False):
+            title=None, build_type="Release", rep=None, max_opt=False, pgo_generate=False, tune_phone=False):
     """A game folder or .iso -> <Title> [ID].cnpack (and the phone app next to it)."""
     rep = rep or Reporter()
     tc = _prepare(rep)
@@ -1642,6 +1719,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     rep.progress(0.01, "finding functions")
     hot = hot_functions(tc, tid, work, rep)
     pgo = pgo_profile(tc, tid, work, rep, generate=pgo_generate)
+    cpu = phone_cpu(tc, rep) if tune_phone else None
     recomp, lstats = lift(tc, info["elf"], work, log, rep, hot=hot)
     stats.update(lstats)
     stats["lift_s"] = round(time.time() - t_start)
@@ -1663,6 +1741,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     stats["jobs"] = jobs
     stats["optimisation"] = "maximum" if max_opt else "normal"
     stats["pgo"] = pgo[0]
+    stats["cpu"] = cpu[2] if cpu else "any (armv8.2)"
 
     rep.stage("Preparing the build")
     spu_failed = os.path.join(work, "spu.failed")
@@ -1672,7 +1751,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     try:
         if no_spu or spu_known_bad:
             raise CellNativeError("no SPU")
-        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt, pgo)
+        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt, pgo, cpu)
         stats["spu"] = True
     except CellNativeError:
         if not no_spu and not spu_known_bad:
@@ -1683,7 +1762,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
             spu_report = os.path.join(work, "build-android", "generated_spu", "inventory.json")
             if os.path.exists(spu_report):
                 shutil.copy(spu_report, os.path.join(work, "spu_inventory.json"))
-        build = configure(tc, work, recomp, [], log, rep, build_type, max_opt, pgo)
+        build = configure(tc, work, recomp, [], log, rep, build_type, max_opt, pgo, cpu)
         stats["spu"] = False
     libmain, compile_s = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95, max_opt)
     stats["compile_s"] = round(compile_s)
@@ -1691,7 +1770,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     out_dir = output_dir or default_output_dir()
     safe = re.sub(r"[^A-Za-z0-9 _.-]", "", title).strip() or tid
     pack = make_pack(os.path.join(out_dir, f"{safe} [{tid}].cnpack"), title=title, title_id=tid,
-                     version=info["version"], libmain=libmain, elf=info["elf"], icon=info["icon"], info=info, rep=rep)
+                     version=info["version"], libmain=libmain, elf=info["elf"], icon=info["icon"], info=info, rep=rep, cpu=cpu)
     app = build_phone_app(tc, rep, log)
     shutil.copy(app, os.path.join(out_dir, f"{APP_NAME} phone app.apk"))
     stats["total_s"] = round(time.time() - t_start)
@@ -1752,6 +1831,8 @@ def main(argv=None):
     b.add_argument("--build-type", default="Release", choices=["Release", "RelWithDebInfo"])
     b.add_argument("--max-opt", action="store_true",
                    help="maximum optimisation: all game code at -O2 (several hours; an overnight build)")
+    b.add_argument("--tune-phone", action="store_true",
+                   help="build for the processor of the USB-connected phone (the pack then needs that chip or newer)")
     b.add_argument("--counting-build", action="store_true",
                    help="profile-guided optimisation, step 1: a build that counts every branch while you play; "
                         "the next Convert with the phone connected compiles with those counts")
@@ -1781,7 +1862,7 @@ def main(argv=None):
             pack, _, info = convert(args.game, elf=args.elf, rap=args.rap, disc_key=args.disc_key,
                                     output_dir=args.output_dir, jobs=args.jobs, no_spu=args.no_spu,
                                     title=args.title, build_type=args.build_type, max_opt=args.max_opt,
-                                    pgo_generate=args.counting_build)
+                                    pgo_generate=args.counting_build, tune_phone=args.tune_phone)
             if args.send:
                 send_to_phone(pack, info, Reporter())
         elif args.cmd == "test":

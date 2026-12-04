@@ -1002,6 +1002,11 @@ int SDL_main(int argc, char** argv)
     /* Each SPU thread remembers its own MFC engine instead of taking the shared
      * registry lock on every channel access (six SPU threads bounced that lock). */
     setenv("SPU_MFC_LOOKUP_CACHE", "1", 0);
+    /* SPU code runs with the CPU rounding toward zero and flushing denormals, as an SPU
+     * does, so each single-precision float op is one native instruction instead of a
+     * corrected sequence (about three times the throughput). Results are bit-identical:
+     * checked on arm64 against the exact reference (test_spu_float_neon / _exact). */
+    setenv("SPU_FLOAT_RZ", "1", 0);
     if (argc > 6 && argv[6] && *argv[6]) {
         std::string all = argv[6];
         size_t start = 0;

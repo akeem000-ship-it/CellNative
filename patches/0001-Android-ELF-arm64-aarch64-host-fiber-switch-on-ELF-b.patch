@@ -1048,7 +1048,7 @@ index 4199c58..07f9715 100644
  
  /* ---------------------------------------------------------------------------
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 341b710..332d3d7 100644
+index 341b710..aa39932 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
 @@ -1699,8 +1699,24 @@ static void pt_restore(uint32_t addr) { for (int i=0;i<g_pt_n;i++) if (g_pt_addr
@@ -1086,7 +1086,21 @@ index 341b710..332d3d7 100644
  extern "C" int* ps3_ppu_dispatch_depth_slot(void) { return &g_dispatch_depth; }
  extern "C" int* ps3_ppu_vcall_sp_slot(void) { return &g_vcall_sp; }
  
-@@ -2260,6 +2275,13 @@ void flow_lookup_alloc(unsigned int p) {
+@@ -1823,6 +1838,13 @@ static inline void ppu_null_read_report(uint32_t a, int width, void* ra)
+  * stores (vm_write*_inl) likewise for the store diagnostics. */
+ extern "C" int vm_inline_ok = 0;
+ extern "C" int vm_inline_st_ok = 0;
++/* ppu_lifter.py --host-idioms: the title's own memcpy / memset / strlen / memcmp, found
++ * by behaviour, call the host routine first (ppu_host_* in ppu_recomp.h).
++ * PS3RECOMP_HOST_IDIOMS=0 runs only the translated bodies. */
++extern "C" int g_ppu_host_idioms = 1;
++static struct HostIdiomsInit {
++    HostIdiomsInit() { const char* e = getenv("PS3RECOMP_HOST_IDIOMS"); if (e && e[0] == '0') g_ppu_host_idioms = 0; }
++} s_host_idioms_init;
+ static struct VmInlineInit {
+     VmInlineInit() {
+         static const char* const vars[] = {
+@@ -2260,6 +2282,13 @@ void flow_lookup_alloc(unsigned int p) {
  
  /* Cross-fragment trampoline pointer (matches the lifted header's TLS decl). */
  extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
@@ -1100,7 +1114,7 @@ index 341b710..332d3d7 100644
  
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
-@@ -2367,9 +2389,7 @@ static ppu_fn ppu_lookup(uint32_t a);
+@@ -2367,9 +2396,7 @@ static ppu_fn ppu_lookup(uint32_t a);
   * count they were found under; any later registration retires them. */
  static ppu_fn ppu_lookup_icall(uint32_t a)
  {
@@ -1111,7 +1125,7 @@ index 341b710..332d3d7 100644
      const uint32_t gen = __atomic_load_n(&g_fn_gen, __ATOMIC_ACQUIRE);
      if (s.fn && s.addr == a && s.gen == gen) return s.fn;
      ppu_fn fn = ppu_lookup(a);
-@@ -2746,8 +2766,6 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
+@@ -2746,8 +2773,6 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
  
  /* ps3_indirect_call_to: dispatch to an explicit guest target with CTR left as
   * the guest had it (b<cond>lrl branches through LR; CTR must not change). */
@@ -1120,7 +1134,7 @@ index 341b710..332d3d7 100644
  extern "C" void ps3_indirect_call(ppu_context* ctx);
  extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target)
  {
-@@ -3078,12 +3096,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3078,12 +3103,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
          if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
          g_vcall_sp++;
          fn(ctx);
@@ -1134,7 +1148,7 @@ index 341b710..332d3d7 100644
          if (g_vcall_sp > 0) g_vcall_sp--;
          /* PPU_RETWATCH=<hex>: catch the first vcall(s) whose RETURN value (r3)
           * equals this, pinning the exact virtual method that produces the poison. */
-@@ -3357,6 +3370,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
+@@ -3357,6 +3377,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
          logged++;
      }
  }
@@ -1143,7 +1157,7 @@ index 341b710..332d3d7 100644
  
  /* The real lv2 syscall table (runtime/syscalls/lv2_register.c). */
  extern "C" int lv2_try_syscall(ppu_context* ctx);
-@@ -3463,10 +3478,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3463,10 +3485,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
      switch (num) {
      case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
                     * info = { u32 total_user_memory; u32 available_user_memory } */
@@ -1159,7 +1173,7 @@ index 341b710..332d3d7 100644
          return;
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
-@@ -4011,7 +4027,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
+@@ -4011,7 +4034,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
      }
      g_active_ctx = ctx;
      fn(ctx);
@@ -1168,7 +1182,7 @@ index 341b710..332d3d7 100644
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4167,7 +4183,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+@@ -4167,7 +4190,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
  #endif
      g_active_ctx = &ctx;
      fn(&ctx);
@@ -1177,7 +1191,7 @@ index 341b710..332d3d7 100644
      g_active_ctx = saved_active;
      return ctx.gpr[3];
  }
-@@ -4224,7 +4240,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+@@ -4224,7 +4247,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
      } trampoline_scope;
  
      fn(&ctx);
@@ -1186,7 +1200,7 @@ index 341b710..332d3d7 100644
      *result = ctx.gpr[3];
      return 1;
  }
-@@ -4413,7 +4429,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
+@@ -4413,7 +4436,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
      g_active_ctx = &ctx;
      ppu_resv_register(&ctx);   /* main/entry thread: join the reservation set too */
      fn(&ctx);
@@ -1196,7 +1210,7 @@ index 341b710..332d3d7 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..6012689 100644
+index 623f285..017599c 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,6 +38,9 @@
@@ -1263,7 +1277,7 @@ index 623f285..6012689 100644
                const uint8_t* m = vm_base + ea;
                fprintf(stderr, "[spu-spin] img=%d pc=0x%05X lr=0x%05X GETLLAR ea=0x%08X x4M; line:"
                                " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n",
-@@ -984,6 +983,182 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +983,215 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -1333,6 +1347,8 @@ index 623f285..6012689 100644
 + * at once instead of at the end of its nap. A write that lands just before the nap
 + * starts is not seen until the timeout, which is how every nap ended before. Returns
 + * nonzero when woken. SPU_IDLE_WAKE=0: plain sleeps. */
++static void spu_idle_watch_wake(void* opaque) { spu_ch_wake((spu_context*)opaque); }
++
 +static int spu_idle_nap(spu_context* ctx, uint32_t us)
 +{
 +#ifdef _WIN32
@@ -1348,17 +1364,39 @@ index 623f285..6012689 100644
 +        nanosleep(&ts, NULL);
 +        return 0;
 +    }
++    /* Plain-GET polls have no reservation, so nothing would wake them: watch the lines
++     * this idle run polls (spu_coherency.c) for the length of the nap -- a PPU store,
++     * an MFC put or an atomic commit to one of them wakes this SPU. The generation is
++     * read before the watches go up, so a write in between is not lost; the lock-line
++     * lock (which notifiers hold while they wake) is never taken with cv->m held. */
++    static int s_watch = -1;
++    if (s_watch < 0) { const char* e = getenv("SPU_IDLE_WATCH"); s_watch = !(e && e[0] == '0'); }
++    spu_coh_watch w[4];
++    unsigned nw = 0;
++    pthread_mutex_lock(&cv->m);
++    const unsigned g = cv->gen;
++    pthread_mutex_unlock(&cv->m);
++    if (s_watch && ctx->idle.poll_n) {
++        spu_lockline_lock();
++        for (unsigned i = 0; i < ctx->idle.poll_n && i < 4; i++)
++            spu_coh_watch_add(&w[nw++], ctx->idle.poll_line[i], spu_idle_watch_wake, ctx);
++        spu_lockline_unlock();
++    }
 +    struct timespec dl;
 +    clock_gettime(CLOCK_REALTIME, &dl);             /* the shim's condvars use the default clock */
 +    dl.tv_sec += (time_t)(us / 1000000u);
 +    dl.tv_nsec += (long)(us % 1000000u) * 1000L;
 +    if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
 +    pthread_mutex_lock(&cv->m);
-+    const unsigned g = cv->gen;
 +    int rc = 0;
 +    while (cv->gen == g && rc == 0) rc = pthread_cond_timedwait(&cv->c, &cv->m, &dl);
 +    const int woke = cv->gen != g;
 +    pthread_mutex_unlock(&cv->m);
++    if (nw) {
++        spu_lockline_lock();
++        for (unsigned i = 0; i < nw; i++) spu_coh_watch_remove(&w[i]);
++        spu_lockline_unlock();
++    }
 +    return woke;
 +#endif
 +}
@@ -1390,7 +1428,7 @@ index 623f285..6012689 100644
 +    const int is_write = atomic_put || (small && mfc_is_put(c));
 +    if (!is_read && !is_write) {          /* a list or a big transfer: work is happening */
 +        if (t->idle) t->r_write++;
-+        t->idle = 0; t->wait_start_us = 0; t->nap_us = 0;
++        t->idle = 0; t->wait_start_us = 0; t->nap_us = 0; t->poll_n = 0;
 +        return;
 +    }
 +    const uint32_t lsa = ((atomic_get || atomic_put) ? (ctx->mfc_lsa & ~(MFC_ATOMIC_LINE - 1)) : ctx->mfc_lsa) & SPU_LS_MASK;
@@ -1426,14 +1464,23 @@ index 623f285..6012689 100644
 +    if (is_write) { (void)seen; return; }
 +    const int same = seen;
 +    t->n_small++;
-+    if (!same) { if (t->idle) t->r_changed++; t->idle = 0; t->wait_start_us = 0; t->nap_us = 0; return; }
++    if (!same) { if (t->idle) t->r_changed++; t->idle = 0; t->wait_start_us = 0; t->nap_us = 0; t->poll_n = 0; return; }
 +    t->n_same++;
++    if (!atomic_get) {                    /* a plain-GET poll: remember its line(s) to watch in naps */
++        const uint32_t ea0 = ctx->mfc_eal & ~127u, ea1 = (ctx->mfc_eal + size - 1) & ~127u;
++        for (uint32_t ln = ea0;; ln += 128) {
++            unsigned k = 0;
++            while (k < t->poll_n && t->poll_line[k] != ln) k++;
++            if (k == t->poll_n && t->poll_n < 4) t->poll_line[t->poll_n++] = ln;
++            if (ln == ea1) break;
++        }
++    }
 +    if (t->idle++ == 0) t->run_start_us = spu_idle_now_us();
 +    if (t->idle < s_polls) return;
 +    const unsigned long long now = spu_idle_now_us();
 +    if (!t->wait_start_us) {
 +        /* The whole run of unchanged reads came in fast: a poll loop, not a busy job. */
-+        if (now - t->run_start_us > (unsigned long long)s_polls * 20u) { t->r_slow++; t->idle = 0; return; }
++        if (now - t->run_start_us > (unsigned long long)s_polls * 20u) { t->r_slow++; t->idle = 0; t->poll_n = 0; return; }
 +        t->wait_start_us = now;
 +    }
 +    if (now - t->wait_start_us < 200u) { t->n_yields++; sched_yield(); return; }
@@ -1446,7 +1493,7 @@ index 623f285..6012689 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +1193,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +1226,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -1460,7 +1507,7 @@ index 623f285..6012689 100644
          /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
           * DMA completes synchronously, so the instant the program arms tag
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
-@@ -1811,17 +1989,10 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1811,17 +2022,10 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
   * there. Misses (NULL) are not cached, so a rejected or unlifted target is
   * resolved every time, as before. SPU_DISPATCH_CACHE=shadow runs the full
   * resolver on every hit, counts disagreements and returns its answer. */
@@ -1482,7 +1529,7 @@ index 623f285..6012689 100644
  static uint32_t s_dcache_next_id;
  static unsigned long long s_dcache_hits, s_dcache_misses, s_dcache_shadow_bad;
  static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
-@@ -1859,7 +2030,7 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,7 +2063,7 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -1492,10 +1539,10 @@ index 623f285..6012689 100644
          e->residency == c->dcache_residency && e->image == c->image_id &&
          e->ovl == c->resident_ovl && e->task == c->resident_task) {
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
-index 859aa6b..66bd718 100644
+index 859aa6b..fc0cbe8 100644
 --- a/runtime/spu/spu_context.h
 +++ b/runtime/spu/spu_context.h
-@@ -179,6 +179,32 @@ typedef struct spu_channel {
+@@ -179,6 +179,34 @@ typedef struct spu_channel {
  /* ---------------------------------------------------------------------------
   * SPU execution context
   * -----------------------------------------------------------------------*/
@@ -1523,12 +1570,14 @@ index 859aa6b..66bd718 100644
 +    /* SPU_IDLE_REPORT (default on, every 5 s): what this thread's reads were and why it woke */
 +    unsigned long long rep_start_us, n_cmds, n_small, n_same, n_naps, nap_total_us, n_yields;
 +    unsigned long long r_write, r_changed, r_slow, n_woken;
++    uint32_t poll_line[4];                 /* lines this idle run polls with plain GETs (watched in naps) */
++    uint32_t poll_n;
 +} spu_idle_state;
 +
  typedef struct spu_context {
      /* 128 general-purpose 128-bit registers */
      SPU_ALIGN16 u128 gpr[128];
-@@ -439,6 +465,25 @@ typedef struct spu_context {
+@@ -439,6 +467,25 @@ typedef struct spu_context {
       * reservation ends on this thread. Owner thread only. */
      uint32_t coh_live_line;
      int coh_live_counted;
@@ -1554,7 +1603,7 @@ index 859aa6b..66bd718 100644
  } spu_context;
  
  /* event_status is written from more than one host thread: the SPU's own
-@@ -915,6 +960,22 @@ extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+@@ -915,6 +962,22 @@ extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
  extern SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
  extern SPU_THREAD_LOCAL unsigned g_spu_pch_n;
  
@@ -1577,7 +1626,7 @@ index 859aa6b..66bd718 100644
  /* Central per-transfer hooks (stubbed in spu_drain.c until their milestones). */
  void yz_lockstep_tick(spu_context* ctx);             /* round-robin token gate */
  void spu_task_launch_check(spu_context* ctx, void* fn); /* SPURS task-launch    */
-@@ -1014,7 +1075,7 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+@@ -1014,7 +1077,7 @@ static inline void spu_pchist_tick(const spu_context* ctx)
   * none remain. The one central hook site for the faithful execution model. */
  #define SPU_DRAIN(ctx) do {                                    \
          spu_depth_guard_check(ctx);                            \
@@ -1586,7 +1635,7 @@ index 859aa6b..66bd718 100644
              /* SPU_TAILRET=1: a pending transfer whose target equals the   \
               * link register IS a return. SPU_RET only recognises `bi $r0`;\
               * code returning through another register (`bi $r6`, r6 = the \
-@@ -1025,11 +1086,11 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+@@ -1025,11 +1088,11 @@ static inline void spu_pchist_tick(const spu_context* ctx)
              if (spu_tailret_enabled() && (ctx)->host_depth > 0 &&          \
                  (((uint32_t)(ctx)->pc & SPU_LS_MASK) ==                    \
                   ((ctx)->gpr[0]._u32[0] & SPU_LS_MASK))) {                 \
@@ -1601,7 +1650,7 @@ index 859aa6b..66bd718 100644
              spu_drain_hop((ctx), _tf);                          \
              if ((ctx)->int_enable &&                            \
                  ((ctx)->event_status & (ctx)->event_mask))      \
-@@ -1038,7 +1099,7 @@ static inline void spu_pchist_tick(const spu_context* ctx)
+@@ -1038,7 +1101,7 @@ static inline void spu_pchist_tick(const spu_context* ctx)
                       (ctx)->int_enable)                         \
                  spu_irqwait_diag(ctx);                         \
              spu_pchist_tick(ctx);                              \
@@ -1610,7 +1659,7 @@ index 859aa6b..66bd718 100644
                  (uint32_t)((ctx)->pc & SPU_LS_MASK);           \
              _tf(ctx);                                          \
          }                                                      \
-@@ -1073,13 +1134,13 @@ void spu_direct_init(void);
+@@ -1073,13 +1136,13 @@ void spu_direct_init(void);
              (ctx)->steps && !g_spu_stack_reset_hint[(_dpc >> 2) & 1023u] &&    \
              !((ctx)->int_enable && ((ctx)->event_status & (ctx)->event_mask))) \
              __attribute__((musttail)) return FN(ctx);                         \
@@ -1626,7 +1675,7 @@ index 859aa6b..66bd718 100644
          return;                                                               \
      } while (0)
  #endif
-@@ -1091,7 +1152,7 @@ void spu_direct_init(void);
+@@ -1091,7 +1154,7 @@ void spu_direct_init(void);
  #define SPU_RET(ctx) do {                                      \
          (ctx)->pc = (ctx)->gpr[0]._u32[0];                     \
          if ((ctx)->host_depth == 0)                            \
@@ -1635,7 +1684,7 @@ index 859aa6b..66bd718 100644
          return;                                                \
      } while (0)
  
-@@ -1101,7 +1162,7 @@ void spu_direct_init(void);
+@@ -1101,7 +1164,7 @@ void spu_direct_init(void);
   * the guest is going, and spu_drain_call's return-address check can then
   * never match -- it restarts dispatch from r0's stale value instead. Same
   * host-frame return as SPU_RET, publishing the register actually branched. */
@@ -1887,10 +1936,10 @@ index f2a1d36..d45787e 100644
  static void resident_span_resume(void)
 diff --git a/runtime/spu/tests/test_spu_idle_backoff.c b/runtime/spu/tests/test_spu_idle_backoff.c
 new file mode 100644
-index 0000000..6016e83
+index 0000000..080c356
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_idle_backoff.c
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,198 @@
 +/* The idle-poll back-off in spu_wrch (spu_channels.c), driven like SSX's job
 + * kernel: small GETs cycling over three queue words that never change.
 + *
@@ -1904,6 +1953,7 @@ index 0000000..6016e83
 +#include <stdlib.h>
 +#include <string.h>
 +#include <time.h>
++#include <pthread.h>
 +static uint8_t guest[1u << 20];
 +uint8_t* vm_base = guest;
 +uint32_t ppu_vm_size;
@@ -1944,8 +1994,43 @@ index 0000000..6016e83
 +    dma(0x40, 0x10100, 0x3EF00, 128);
 +}
 +
++/* "watch" mode (run with long naps): a PPU-style store to a word the SPU polls with
++ * plain GETs wakes it mid-nap. */
++static volatile double g_written_at;
++static void* ppu_writer(void* arg)
++{
++    (void)arg;
++    struct timespec ts = { 0, 300 * 1000000L };      /* let the poller settle into long naps */
++    nanosleep(&ts, NULL);
++    spu_lockline_lock();                             /* how a PPU store to a watched line commits */
++    guest[0x10003] = 1;
++    g_written_at = host_ms();
++    spu_coh_notify_write(0x10000);
++    spu_lockline_unlock();
++    return NULL;
++}
++static int watch_main(void)
++{
++    spu_context_init(&spu, 0);
++    spu.image_id = 7;
++    pthread_t th;
++    pthread_create(&th, NULL, ppu_writer, NULL);
++    const double t0 = host_ms();
++    while (spu.ls[0x3EE03] == 0 && host_ms() - t0 < 5000) poll_once();
++    const double seen_ms = host_ms() - g_written_at;
++    pthread_join(th, NULL);
++    printf("plain-GET poll saw a PPU store %.1f ms after it (naps up to %s us)\n", seen_ms,
++           getenv("SPU_IDLE_MAX_US") ? getenv("SPU_IDLE_MAX_US") : "200");
++    assert(spu.ls[0x3EE03] == 1);
++    if (!(getenv("SPU_IDLE_WATCH") && getenv("SPU_IDLE_WATCH")[0] == '0')) assert(seen_ms < 20);
++    spu_mfc_release(&spu);
++    puts("PASS: watch");
++    return 0;
++}
++
 +int main(int argc, char** argv)
 +{
++    if (argc > 1 && !strcmp(argv[1], "watch")) return watch_main();
 +    const int off = argc > 1 && !strcmp(argv[1], "off");
 +    spu_context_init(&spu, 0);
 +    spu.image_id = 7;
@@ -2423,10 +2508,27 @@ index af16afd..a48406a 100644
  
  
 diff --git a/tools/lift_selftest.py b/tools/lift_selftest.py
-index 6073cb3..d6f4ba4 100644
+index 6073cb3..8c627aa 100644
 --- a/tools/lift_selftest.py
 +++ b/tools/lift_selftest.py
-@@ -136,8 +136,9 @@ def gen_driver(cases_meta):
+@@ -72,7 +72,15 @@ _RET = {"ii->i": "i32", "i->i": "i32", "ll->l": "i64", "ff->f": "f32", "dd->d":
+ 
+ def gen_driver(cases_meta):
+     """Emit the C++ driver that runs each lifted func vs its native reference."""
+-    lines = ['#include "ppu_recomp.h"', "#include <cstdio>", "#include <cstdint>", ""]
++    lines = ['#include "ppu_recomp.h"', "#include <cstdio>", "#include <cstdint>", "",
++             # the header maps these names to its inline forms; the stubs below are the real ones
++             "#undef vm_read8", "#undef vm_read16", "#undef vm_read32", "#undef vm_read64",
++             "#undef vm_write8", "#undef vm_write16", "#undef vm_write32", "#undef vm_write64",
++             'extern "C" {',
++             "  int vm_inline_ok = 0, vm_inline_st_ok = 0, g_ppu_host_idioms = 0;",
++             "  uint32_t ppu_vm_size = 0, ppu_hle_inject_base = 0, g_barrier_sync_watch = 0, g_null_sweep_hi = 0;",
++             "  const unsigned char* g_spu_coh_bits = nullptr;",
++             "}", ""]
+     # Runtime stubs: the corpus is register-only, so lifted code never actually reads
+     # guest memory or takes an indirect/trampoline path. These definitions exist only
+     # to satisfy the linker for symbols the generated .c declares. If a corpus function
+@@ -136,8 +144,9 @@ def gen_driver(cases_meta):
                  # The lifter fragments a function and chains the pieces through
                  # g_trampoline_fn; the runtime drains them after each guest call, so
                  # the driver must too, or only the first fragment runs.
@@ -2438,8 +2540,771 @@ index 6073cb3..d6f4ba4 100644
                  f"      auto l={read}; auto r={cmp}; total++;",
                  f"      bool ok=({eq}); if(!ok)fails++;",
                  f'      printf({fmt}, "{name}", "{argstr}", l, r, ok?"OK":"FAIL"); }}',
+@@ -192,8 +201,10 @@ def main() -> int:
+     driver = os.path.join(work, "driver.cpp")
+     open(driver, "w").write(gen_driver(meta))
+     exe = os.path.join(work, "lifttest.exe")
+-    sh([args.host_cxx, "-std=c++17", "-O1", "-w", "-I", lifted,
+-        os.path.join(lifted, "ppu_recomp.c"), driver, "-o", exe])
++    root = os.path.dirname(HERE)
++    sh([args.host_cxx, "-std=c++17", "-O1", "-w", "-I", lifted, "-I", os.path.join(root, "runtime", "ppu"),
++        "-I", os.path.join(root, "runtime"), "-I", os.path.join(root, "include"), "-x", "c++",
++        os.path.join(lifted, "ppu_recomp.c"), driver, "-o", exe, "-Wl,--unresolved-symbols=ignore-all"])
+     out = subprocess.run([exe], capture_output=True, text=True)
+     print(out.stdout, end="")
+     if args.keep:
+diff --git a/tools/ppu_idioms.py b/tools/ppu_idioms.py
+new file mode 100644
+index 0000000..6eda4be
+--- /dev/null
++++ b/tools/ppu_idioms.py
+@@ -0,0 +1,744 @@
++#!/usr/bin/env python3
++"""Recognise a title's own memcpy / memmove / memset / strlen / memcmp by behaviour.
++
++Statically recompiled PowerPC code runs these byte loops as translated guest code, far slower
++than the host's tuned routines. Matching them by instruction pattern breaks with every SDK
++version and every hand-tuned variant, and a near miss is silent corruption. So this does not
++look at what the code is, only at what it does: a small PowerPC interpreter runs the candidate
++on random inputs in a sandbox and compares every byte of memory and the return value with the
++C library's definition. A function is accepted only if every trial matches exactly; anything
++the interpreter does not model (a call, a syscall, an unknown instruction, an access outside
++the sandbox) rejects the candidate.
++
++ppu_lifter.py --host-idioms uses classify() and gives each match a guarded fast path
++(ppu_host_memcpy etc. in the generated header) in front of the unchanged translated body.
++
++    python ppu_idioms.py code.bin --base 0x10000 --functions funcs.json
++"""
++from __future__ import annotations
++
++import random
++import struct
++
++M64 = (1 << 64) - 1
++M32 = 0xFFFFFFFF
++LR_SENTINEL = 0x0FFF0000
++LINE = 128                      # dcbz zeroes a 128-byte line on the Cell PPU
++
++
++class Reject(Exception):
++    """The candidate did something outside the model: not an idiom we replace."""
++
++
++def _sx(v: int, bits: int) -> int:
++    return v - (1 << bits) if v & (1 << (bits - 1)) else v
++
++
++def _mask64(mb: int, me: int) -> int:
++    """PowerPC mask: ones from bit mb through bit me (big-endian bit numbers, wrapping)."""
++    if mb <= me:
++        return ((1 << (64 - mb)) - 1) & ~((1 << (63 - me)) - 1) & M64
++    return (((1 << (64 - mb)) - 1) | ~((1 << (63 - me)) - 1)) & M64
++
++
++def _rotl64(v: int, n: int) -> int:
++    n &= 63
++    return ((v << n) | (v >> (64 - n))) & M64 if n else v & M64
++
++
++def _rotl32(v: int, n: int) -> int:
++    v &= M32
++    n &= 31
++    r = ((v << n) | (v >> (32 - n))) & M32 if n else v
++    return r | (r << 32)
++
++
++class Machine:
++    """PPU state and a sandbox: `mem` is one bytearray mapped at `base`; code is separate."""
++
++    def __init__(self, code: bytes, code_base: int, mem: bytearray, mem_base: int):
++        self.code, self.code_base = code, code_base
++        self.mem, self.mem_base = mem, mem_base
++        self.r = [0] * 32
++        self.v = [bytes(16)] * 32
++        self.cr = 0
++        self.lr = LR_SENTINEL
++        self.ctr = 0
++        self.ca = 0
++        self.pc = 0
++
++    # -- memory ---------------------------------------------------------------------
++    def _off(self, ea: int, n: int) -> int:
++        ea &= M32                                   # 32-bit address space
++        o = ea - self.mem_base
++        if o < 0 or o + n > len(self.mem):
++            raise Reject(f"access outside the sandbox at 0x{ea:08X}")
++        return o
++
++    def load(self, ea: int, n: int) -> int:
++        o = self._off(ea, n)
++        return int.from_bytes(self.mem[o:o + n], "big")
++
++    def store(self, ea: int, n: int, v: int) -> None:
++        o = self._off(ea, n)
++        self.mem[o:o + n] = (v & ((1 << (8 * n)) - 1)).to_bytes(n, "big")
++
++    # -- flags ----------------------------------------------------------------------
++    def _set_cr(self, field: int, lt: bool, gt: bool, eq: bool) -> None:
++        bits = (8 if lt else 0) | (4 if gt else 0) | (2 if eq else 0)   # SO left clear
++        sh = 4 * (7 - field)
++        self.cr = (self.cr & ~(0xF << sh)) | (bits << sh)
++
++    def _rc(self, v: int) -> None:
++        s = _sx(v & M64, 64)
++        self._set_cr(0, s < 0, s > 0, s == 0)
++
++    def _cr_bit(self, bi: int) -> int:
++        return (self.cr >> (31 - bi)) & 1
++
++    # -- execution ------------------------------------------------------------------
++    def run(self, entry: int, max_steps: int = 400_000) -> None:
++        self.pc = entry
++        for _ in range(max_steps):
++            if self.pc == LR_SENTINEL:
++                return
++            o = self.pc - self.code_base
++            if o < 0 or o + 4 > len(self.code):
++                raise Reject("branch out of the function")
++            self.step(struct.unpack_from(">I", self.code, o)[0])
++        raise Reject("did not return")
++
++    def step(self, w: int) -> None:  # noqa: C901 - one flat decoder
++        r = self.r
++        op = w >> 26
++        rt, ra, rb = (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31
++        si = _sx(w & 0xFFFF, 16)
++        ui = w & 0xFFFF
++        rc = w & 1
++        nxt = self.pc + 4
++
++        def ea_d(update: bool, disp: int = si) -> int:
++            if update and ra == 0:
++                raise Reject("update form with r0")
++            return ((r[ra] if ra or update else 0) + disp) & M64
++
++        if op == 14:                                              # addi / li
++            r[rt] = ((r[ra] if ra else 0) + si) & M64
++        elif op == 15:                                            # addis / lis
++            r[rt] = ((r[ra] if ra else 0) + (si << 16)) & M64
++        elif op in (12, 13):                                      # addic, addic.
++            s = r[ra] + (si & M64)
++            self.ca = 1 if s > M64 else 0
++            r[rt] = s & M64
++            if op == 13:
++                self._rc(r[rt])
++        elif op == 8:                                             # subfic
++            s = ((~r[ra]) & M64) + (si & M64) + 1
++            self.ca = 1 if s > M64 else 0
++            r[rt] = s & M64
++        elif op == 7:                                             # mulli
++            r[rt] = (_sx(r[ra], 64) * si) & M64
++        elif op in (10, 11):                                      # cmpli, cmpi
++            bf, l64 = rt >> 2, rt & 1
++            if op == 11:
++                a = _sx(r[ra], 64) if l64 else _sx(r[ra] & M32, 32)
++                b = si
++            else:
++                a = r[ra] if l64 else r[ra] & M32
++                b = ui
++            self._set_cr(bf, a < b, a > b, a == b)
++        elif op in (24, 25, 26, 27):                              # ori oris xori xoris
++            imm = ui << (16 if op in (25, 27) else 0)
++            r[ra] = (r[rt] | imm) if op in (24, 25) else (r[rt] ^ imm)
++        elif op in (28, 29):                                      # andi. andis.
++            r[ra] = r[rt] & (ui << (16 if op == 29 else 0))
++            self._rc(r[ra])
++        elif op in (20, 21, 23):                                  # rlwimi rlwinm rlwnm
++            sh = (r[rb] & 31) if op == 23 else rb
++            mb, me = (w >> 6) & 31, (w >> 1) & 31
++            m = _mask64(mb + 32, me + 32)
++            rot = _rotl32(r[rt], sh)
++            r[ra] = ((rot & m) | (r[ra] & ~m & M64)) if op == 20 else (rot & m)
++            if rc:
++                self._rc(r[ra])
++        elif op == 30:                                            # rldicl rldicr rldic rldimi rldcl rldcr
++            sh = rb | (((w >> 1) & 1) << 5)
++            mbe = ((w >> 6) & 31) | (((w >> 5) & 1) << 5)
++            xo = (w >> 2) & 7
++            if (w >> 4) & 1:                                      # rldcl / rldcr
++                sh = r[rb] & 63
++                xo = 0 if not (w >> 1) & 1 else 1
++            rot = _rotl64(r[rt], sh)
++            if xo == 0:
++                r[ra] = rot & _mask64(mbe, 63)
++            elif xo == 1:
++                r[ra] = rot & _mask64(0, mbe)
++            elif xo == 2:
++                r[ra] = rot & _mask64(mbe, 63 - sh)
++            elif xo == 3:
++                m = _mask64(mbe, 63 - sh)
++                r[ra] = (rot & m) | (r[ra] & ~m & M64)
++            else:
++                raise Reject("rld form")
++            if rc:
++                self._rc(r[ra])
++        elif op == 18:                                            # b / bl
++            if w & 1:
++                raise Reject("call")
++            tgt = _sx(w & 0x03FFFFFC, 26)
++            nxt = (tgt if w & 2 else self.pc + tgt) & M32
++        elif op == 16 or (op == 19 and ((w >> 1) & 0x3FF) in (16, 528)):
++            bo, bi = rt, ra
++            if w & 1:
++                raise Reject("call")
++            if not bo & 4:
++                self.ctr = (self.ctr - 1) & M64
++            ctr_ok = bool(bo & 4) or ((self.ctr != 0) != bool(bo & 2))
++            cond_ok = bool(bo & 16) or (self._cr_bit(bi) == ((bo >> 3) & 1))
++            if op == 19 and ((w >> 1) & 0x3FF) == 528:
++                raise Reject("indirect branch")
++            if ctr_ok and cond_ok:
++                if op == 19:
++                    nxt = self.lr & M32 & ~3
++                else:
++                    tgt = _sx(w & 0xFFFC, 16)
++                    nxt = (tgt if w & 2 else self.pc + tgt) & M32
++        elif op in (32, 33, 34, 35, 40, 41, 42, 43):              # lwz lbz lhz lha (+u)
++            n = {32: 4, 33: 4, 34: 1, 35: 1, 40: 2, 41: 2, 42: 2, 43: 2}[op]
++            upd = bool(op & 1)
++            ea = ea_d(upd)
++            v = self.load(ea, n)
++            if op in (42, 43):
++                v = _sx(v, 16) & M64
++            r[rt] = v
++            if upd:
++                r[ra] = ea
++        elif op in (36, 37, 38, 39, 44, 45):                      # stw stb sth (+u)
++            n = {36: 4, 37: 4, 38: 1, 39: 1, 44: 2, 45: 2}[op]
++            upd = bool(op & 1)
++            ea = ea_d(upd)
++            self.store(ea, n, r[rt])
++            if upd:
++                r[ra] = ea
++        elif op == 58:                                            # ld ldu lwa
++            sub = w & 3
++            ea = ea_d(sub == 1, _sx(w & 0xFFFC, 16))
++            if sub == 2:
++                r[rt] = _sx(self.load(ea, 4), 32) & M64
++            elif sub in (0, 1):
++                r[rt] = self.load(ea, 8)
++                if sub == 1:
++                    r[ra] = ea
++            else:
++                raise Reject("op58")
++        elif op == 62:                                            # std stdu
++            sub = w & 3
++            if sub > 1:
++                raise Reject("op62")
++            ea = ea_d(sub == 1, _sx(w & 0xFFFC, 16))
++            self.store(ea, 8, r[rt])
++            if sub == 1:
++                r[ra] = ea
++        elif op == 31:
++            self._op31(w, rt, ra, rb, rc)
++        elif op == 4:
++            self._op4(w, rt, ra, rb)
++        else:
++            raise Reject(f"opcode {op}")
++        for i in (rt, ra):
++            r[i] &= M64
++        self.pc = nxt
++
++    def _op31(self, w: int, rt: int, ra: int, rb: int, rc: int) -> None:  # noqa: C901
++        r = self.r
++        xo = (w >> 1) & 0x3FF
++        a, b, s = r[ra], r[rb], r[rt]
++
++        def ea_x(update: bool = False) -> int:
++            if update and ra == 0:
++                raise Reject("update form with r0")
++            return ((a if ra or update else 0) + b) & M64
++
++        def arith(v: int, carry: bool = False, cin: int | None = None) -> None:
++            nonlocal rc
++            if carry:
++                self.ca = 1 if v > M64 else 0
++            r[rt] = v & M64
++            if rc:
++                self._rc(r[rt])
++
++        def logic(v: int) -> None:
++            r[ra] = v & M64
++            if rc:
++                self._rc(r[ra])
++
++        xo9 = xo & 0x1FF                                          # arithmetic forms carry OE in bit 10
++        if w & 0x400 and xo9 in (8, 10, 40, 104, 136, 138, 200, 202, 233, 235, 266, 457, 459, 489, 491):
++            raise Reject("overflow-recording form")
++        if xo in (0, 32):                                         # cmp cmpl
++            bf, l64 = rt >> 2, rt & 1
++            if xo == 0:
++                x, y = (_sx(a, 64), _sx(b, 64)) if l64 else (_sx(a & M32, 32), _sx(b & M32, 32))
++            else:
++                x, y = (a, b) if l64 else (a & M32, b & M32)
++            self._set_cr(bf, x < y, x > y, x == y)
++        elif xo9 == 266:
++            arith(a + b)
++        elif xo9 == 40:
++            arith(b - a)
++        elif xo9 == 10:
++            arith(a + b, True)
++        elif xo9 == 8:
++            arith(((~a) & M64) + b + 1, True)
++        elif xo9 == 138:
++            arith(a + b + self.ca, True)
++        elif xo9 == 136:
++            arith(((~a) & M64) + b + self.ca, True)
++        elif xo9 == 202:
++            arith(a + self.ca, True)
++        elif xo9 == 200:
++            arith(((~a) & M64) + self.ca, True)
++        elif xo9 == 104:
++            arith(-a)
++        elif xo9 == 235:
++            arith(_sx(a & M32, 32) * _sx(b & M32, 32))
++        elif xo9 == 233:
++            arith(_sx(a, 64) * _sx(b, 64))
++        elif xo9 == 11:
++            arith(((a & M32) * (b & M32)) >> 32)
++        elif xo9 in (459, 457):
++            d = (b & M32) if xo9 == 459 else b
++            n = (a & M32) if xo9 == 459 else a
++            if d == 0:
++                raise Reject("divide by zero")
++            arith(n // d)
++        elif xo in (28, 60, 444, 412, 316, 124, 476, 284):
++            logic({28: s & b, 60: s & ~b, 444: s | b, 412: s | ~b, 316: s ^ b,
++                   124: ~(s | b), 476: ~(s & b), 284: ~(s ^ b)}[xo])
++        elif xo == 24:                                            # slw
++            n = b & 63
++            logic(((s & M32) << n) & M32 if n < 32 else 0)
++        elif xo == 536:                                           # srw
++            n = b & 63
++            logic((s & M32) >> n if n < 32 else 0)
++        elif xo == 27:                                            # sld
++            n = b & 127
++            logic((s << n) & M64 if n < 64 else 0)
++        elif xo == 539:                                           # srd
++            n = b & 127
++            logic(s >> n if n < 64 else 0)
++        elif xo in (792, 824):                                    # sraw srawi
++            n = (b & 63) if xo == 792 else rb
++            x = _sx(s & M32, 32)
++            if n > 31:
++                res, self.ca = (-1 if x < 0 else 0), (1 if x < 0 else 0)
++            else:
++                res = x >> n
++                self.ca = 1 if x < 0 and (x & ((1 << n) - 1)) else 0
++            logic(res)
++        elif xo == 794 or (xo >> 1) == 413:                       # srad sradi
++            n = (b & 127) if xo == 794 else (rb | ((w >> 1) & 1) << 5)
++            x = _sx(s, 64)
++            if n > 63:
++                res, self.ca = (-1 if x < 0 else 0), (1 if x < 0 else 0)
++            else:
++                res = x >> n
++                self.ca = 1 if x < 0 and (x & ((1 << n) - 1)) else 0
++            logic(res)
++        elif xo == 26:
++            logic(32 - (s & M32).bit_length())
++        elif xo == 58:
++            logic(64 - s.bit_length())
++        elif xo == 954:
++            logic(_sx(s & 0xFF, 8))
++        elif xo == 922:
++            logic(_sx(s & 0xFFFF, 16))
++        elif xo == 986:
++            logic(_sx(s & M32, 32))
++        elif xo == 339:                                           # mfspr
++            spr = ((w >> 16) & 31) | (((w >> 11) & 31) << 5)
++            if spr == 8:
++                r[rt] = self.lr
++            elif spr == 9:
++                r[rt] = self.ctr
++            elif spr == 256:
++                r[rt] = 0                                         # vrsave
++            else:
++                raise Reject("mfspr")
++        elif xo == 467:                                           # mtspr
++            spr = ((w >> 16) & 31) | (((w >> 11) & 31) << 5)
++            if spr == 8:
++                self.lr = s
++            elif spr == 9:
++                self.ctr = s
++            elif spr == 256:
++                pass
++            else:
++                raise Reject("mtspr")
++        elif xo == 19:                                            # mfcr
++            r[rt] = self.cr
++        elif xo == 144:                                           # mtcrf
++            m = 0
++            for i in range(8):
++                if (w >> (12 + i)) & 1:
++                    m |= 0xF << (4 * i)
++            self.cr = (self.cr & ~m) | (s & m & M32)
++        elif xo in (87, 119, 279, 311, 343, 375, 23, 55, 341, 373, 21, 53):   # indexed loads
++            n = {87: 1, 119: 1, 279: 2, 311: 2, 343: 2, 375: 2, 23: 4, 55: 4, 341: 4, 373: 4, 21: 8, 53: 8}[xo]
++            upd = xo in (119, 311, 375, 55, 373, 53)
++            ea = ea_x(upd)
++            v = self.load(ea, n)
++            if xo in (343, 375):
++                v = _sx(v, 16) & M64
++            if xo in (341, 373):
++                v = _sx(v, 32) & M64
++            r[rt] = v
++            if upd:
++                r[ra] = ea
++        elif xo in (215, 247, 407, 439, 151, 183, 149, 181):      # indexed stores
++            n = {215: 1, 247: 1, 407: 2, 439: 2, 151: 4, 183: 4, 149: 8, 181: 8}[xo]
++            upd = xo in (247, 439, 183, 181)
++            ea = ea_x(upd)
++            self.store(ea, n, s)
++            if upd:
++                r[ra] = ea
++        elif xo in (278, 246, 54, 86, 598, 854):                  # dcbt dcbtst dcbst dcbf sync eieio
++            pass
++        elif xo == 1014:                                          # dcbz: the whole 128-byte line
++            ea = ea_x() & M32 & ~(LINE - 1)
++            o = self._off(ea, LINE)
++            self.mem[o:o + LINE] = bytes(LINE)
++        elif xo in (103, 359):                                    # lvx lvxl
++            ea = ea_x() & ~15
++            o = self._off(ea, 16)
++            self.v[rt] = bytes(self.mem[o:o + 16])
++        elif xo in (231, 487):                                    # stvx stvxl
++            ea = ea_x() & ~15
++            o = self._off(ea, 16)
++            self.mem[o:o + 16] = self.v[rt]
++        elif xo in (6, 38):                                       # lvsl lvsr
++            sh = ea_x() & 15
++            base = sh if xo == 6 else 16 - sh
++            self.v[rt] = bytes(range(base, base + 16))
++        elif xo in (519, 551, 775, 807):                          # lvlx lvrx (+l): Cell unaligned loads
++            ea = ea_x() & M32
++            k = ea & 15
++            if xo in (519, 775):
++                o = self._off(ea, 16 - k)
++                self.v[rt] = bytes(self.mem[o:o + 16 - k]) + bytes(k)
++            else:
++                if k:
++                    o = self._off(ea - k, k)
++                    self.v[rt] = bytes(16 - k) + bytes(self.mem[o:o + k])
++                else:
++                    self.v[rt] = bytes(16)
++        elif xo in (647, 679, 903, 935):                          # stvlx stvrx (+l)
++            ea = ea_x() & M32
++            k = ea & 15
++            if xo in (647, 903):
++                o = self._off(ea, 16 - k)
++                self.mem[o:o + 16 - k] = self.v[rt][:16 - k]
++            elif k:
++                o = self._off(ea - k, k)
++                self.mem[o:o + k] = self.v[rt][16 - k:]
++        else:
++            raise Reject(f"op31 xo {xo}")
++
++    def _op4(self, w: int, vt: int, va: int, vb: int) -> None:
++        v = self.v
++        xo6 = w & 0x3F
++        xo11 = w & 0x7FF
++        if xo6 == 43:                                             # vperm
++            vc = (w >> 6) & 31
++            src = v[va] + v[vb]
++            v[vt] = bytes(src[i & 31] for i in v[vc])
++        elif xo6 == 42:                                           # vsel
++            vc = (w >> 6) & 31
++            v[vt] = bytes((a & ~c | b & c) & 0xFF for a, b, c in zip(v[va], v[vb], v[vc]))
++        elif xo11 in (1028, 1092, 1156, 1220, 1284):              # vand vandc vor vxor vnor
++            f = {1028: lambda a, b: a & b, 1092: lambda a, b: a & ~b, 1156: lambda a, b: a | b,
++                 1220: lambda a, b: a ^ b, 1284: lambda a, b: ~(a | b)}[xo11]
++            v[vt] = bytes(f(a, b) & 0xFF for a, b in zip(v[va], v[vb]))
++        elif xo11 == 524:                                         # vspltb
++            v[vt] = bytes([v[vb][va & 15]]) * 16
++        elif xo11 == 588:                                         # vsplth
++            h = v[vb][(va & 7) * 2:(va & 7) * 2 + 2]
++            v[vt] = h * 8
++        elif xo11 == 652:                                         # vspltw
++            x = v[vb][(va & 3) * 4:(va & 3) * 4 + 4]
++            v[vt] = x * 4
++        elif xo11 == 780:                                         # vspltisb
++            v[vt] = bytes([_sx(va, 5) & 0xFF]) * 16
++        else:
++            raise Reject(f"vmx {xo11}")
++
++
++# ---------------------------------------------------------------------------------------
++# Trials
++# ---------------------------------------------------------------------------------------
++MEM_BASE = 0x00800000
++MEM_SIZE = 0x6000               # two buffers, guard bands and a stack
++STACK_TOP = MEM_BASE + MEM_SIZE - 0x100
++STACK_LOW = MEM_BASE + 0x4000   # the stack owns [STACK_LOW, end): free for the callee to use
++BUF_A = MEM_BASE + 0x400
++BUF_B = MEM_BASE + 0x2000
++
++SIZES = [37, 0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 100, 127, 128, 129,
++         200, 255, 256, 257, 300, 511, 512, 513, 1000, 2049, 4097]
++
++
++BIG = 70_001                    # one large trial per accepted candidate (size thresholds)
++
++
++class _Trial:
++    """One run: random memory and registers, arguments in r3.., then compare with a model.
++    `big` adds room for two BIG-byte buffers (buf_a, buf_b) below the stack."""
++
++    def __init__(self, code: bytes, base: int, entry: int, rng: random.Random, big: bool = False):
++        self.rng = rng
++        if big:
++            self.buf_a = MEM_BASE + 0x400
++            self.buf_b = self.buf_a + BIG + 0x400
++            self.stack_low = self.buf_b + BIG + 0x400
++            size = self.stack_low - MEM_BASE + 0x2000
++            self.before = bytearray(rng.randbytes(size))
++        else:
++            self.buf_a, self.buf_b, self.stack_low = BUF_A, BUF_B, STACK_LOW
++            size = MEM_SIZE
++            self.before = bytearray(rng.randbytes(size))
++        self.steps = 4000                                # per call: see call(); a spinner is rejected fast
++        self.m = Machine(code, base, bytearray(self.before), MEM_BASE)
++        m = self.m
++        for i in range(32):
++            m.r[i] = rng.getrandbits(64)                 # nothing may depend on stale registers
++        m.cr = rng.getrandbits(32)
++        m.ctr = rng.getrandbits(64)
++        m.ca = rng.getrandbits(1)
++        m.r[1] = MEM_BASE + size - 0x100
++        m.r[2] = 0x00700000                              # TOC: unmapped, a use rejects
++        m.r[13] = 0x00600000
++        self.saved = list(m.r)
++        self.entry = entry
++
++    def call(self, *args: int, n: int = 0) -> int:
++        """Run with r3.. = args. `n` is the length the routine works on: the step budget is
++        generous for a byte loop over it (24 instructions a byte) and no more, so a candidate
++        that just spins on its random registers is rejected in a few thousand steps."""
++        m = self.m
++        for i, a in enumerate(args):
++            m.r[3 + i] = a & M64
++        m.run(self.entry, self.steps + 24 * n)
++        for i in [1, 2, 13] + list(range(14, 32)):       # the ABI's preserved registers
++            if m.r[i] != self.saved[i]:
++                raise Reject("a preserved register changed")
++        return m.r[3]
++
++    def memory_is(self, expect: bytearray) -> bool:
++        lo = self.stack_low - MEM_BASE
++        return self.m.mem[:lo] == expect[:lo]            # below the stack, byte for byte
++
++
++def _try(fn) -> bool:
++    try:
++        return bool(fn())
++    except Reject:
++        return False
++
++
++def _is_memcpy(code, base, entry, rng, overlap: bool) -> bool:
++    for n in SIZES:
++        if n > 0x1800:
++            continue
++        for _ in range(2 if n < 600 else 1):
++            t = _Trial(code, base, entry, rng)
++            d = BUF_A + rng.randrange(64)
++            s = BUF_B + rng.randrange(64)
++            if overlap and n > 1:
++                k = rng.randrange(1, min(n, 40) + 1)
++                s = d + k if rng.getrandbits(1) else d - k
++            want = bytearray(t.before)
++            want[d - MEM_BASE:d - MEM_BASE + n] = t.before[s - MEM_BASE:s - MEM_BASE + n]
++            if not (t.call(d, s, n, n=n) & M32 == d and t.memory_is(want)):
++                return False
++    if not overlap:                                      # a size threshold far above the small trials
++        t = _Trial(code, base, entry, rng, big=True)
++        d, s, n = t.buf_a + 5, t.buf_b + 2, BIG
++        want = bytearray(t.before)
++        want[d - MEM_BASE:d - MEM_BASE + n] = t.before[s - MEM_BASE:s - MEM_BASE + n]
++        if not (t.call(d, s, n, n=n) & M32 == d and t.memory_is(want)):
++            return False
++    return True
++
++
++# Fill values a special case could hang on: zero, a zero low byte under set upper bits, 0xFF, sign bits.
++SET_VALUES = [0, 0x100, 0xFF, 0x80, 0xFFFFFF00, 0xFFFFFFFF, 0x7F, 1]
++
++
++def _is_memset(code, base, entry, rng) -> bool:
++    for i, n in enumerate(SIZES):
++        t = _Trial(code, base, entry, rng)
++        d = BUF_A + rng.randrange(64)
++        c = SET_VALUES[i] if i < len(SET_VALUES) else rng.getrandbits(32)
++        want = bytearray(t.before)
++        want[d - MEM_BASE:d - MEM_BASE + n] = bytes([c & 0xFF]) * n
++        if not (t.call(d, c, n, n=n) & M32 == d and t.memory_is(want)):
++            return False
++    for c in SET_VALUES:                                 # each special value at a real length too
++        t = _Trial(code, base, entry, rng)
++        d, n = BUF_A + rng.randrange(64), 100 + rng.randrange(200)
++        want = bytearray(t.before)
++        want[d - MEM_BASE:d - MEM_BASE + n] = bytes([c & 0xFF]) * n
++        if not (t.call(d, c, n, n=n) & M32 == d and t.memory_is(want)):
++            return False
++    t = _Trial(code, base, entry, rng, big=True)
++    d, n, c = t.buf_a + 3, BIG, rng.getrandbits(32)
++    want = bytearray(t.before)
++    want[d - MEM_BASE:d - MEM_BASE + n] = bytes([c & 0xFF]) * n
++    return t.call(d, c, n, n=n) & M32 == d and t.memory_is(want)
++
++
++def _is_strlen(code, base, entry, rng) -> bool:
++    for n in SIZES:
++        if n > 3000:
++            continue
++        for _ in range(2):
++            t = _Trial(code, base, entry, rng)
++            s = BUF_A + rng.randrange(64)
++            o = s - MEM_BASE
++            for i in range(n):
++                if t.m.mem[o + i] == 0:
++                    t.m.mem[o + i] = 1 + rng.randrange(255)
++            t.m.mem[o + n] = 0
++            want = bytearray(t.m.mem)
++            if not (t.call(s, n=n) & M32 == n and t.memory_is(want)):
++                return False
++    t = _Trial(code, base, entry, rng, big=True)
++    s, n = t.buf_a + 1, BIG
++    o = s - MEM_BASE
++    t.m.mem[o:o + n] = bytes(1 + (b % 255) for b in t.m.mem[o:o + n])
++    t.m.mem[o + n] = 0
++    want = bytearray(t.m.mem)
++    return t.call(s, n=n) & M32 == n and t.memory_is(want)
++
++
++def _memcmp_style(code, base, entry, rng) -> str | None:
++    """'diff' (returns a[i] - b[i]), 'sign' (-1/0/1), or None."""
++    styles = {"diff", "sign"}
++    for n in SIZES:
++        if n > 3000:
++            continue
++        for case in range(3):
++            t = _Trial(code, base, entry, rng)
++            a = BUF_A + rng.randrange(64)
++            b = BUF_B + rng.randrange(64)
++            oa, ob = a - MEM_BASE, b - MEM_BASE
++            t.m.mem[ob:ob + n] = t.m.mem[oa:oa + n]
++            if case and n:
++                i = rng.randrange(n) if case == 1 else n - 1
++                t.m.mem[ob + i] = (t.m.mem[oa + i] + 1 + rng.randrange(255)) & 0xFF
++            # bytes after the compared range differ: reading them must not matter
++            t.m.mem[ob + n] = (t.m.mem[oa + n] ^ 0x55) & 0xFF
++            want = bytearray(t.m.mem)
++            x, y = bytes(t.m.mem[oa:oa + n]), bytes(t.m.mem[ob:ob + n])
++            try:
++                got = _sx(t.call(a, b, n, n=n) & M32, 32)
++            except Reject:
++                return None
++            if not t.memory_is(want):
++                return None
++            d = next((p - q for p, q in zip(x, y) if p != q), 0)
++            ok = set()
++            if got == d:
++                ok.add("diff")
++            if got == (d > 0) - (d < 0):
++                ok.add("sign")
++            styles &= ok
++            if not styles:
++                return None
++    return "diff" if "diff" in styles else "sign"
++
++
++def classify(code: bytes, base: int, entry: int, seed: int = 0x5EED) -> str | None:
++    """What `entry` (inside `code`, which is mapped at `base`) is, by behaviour:
++    'memmove', 'memcpy', 'memset', 'strlen', 'memcmp_diff', 'memcmp_sign', or None."""
++    rng = random.Random(seed ^ entry)
++    # One cheap probe of each kind first: almost every function fails all of them at once.
++    def copy_probe():
++        t = _Trial(code, base, entry, rng)
++        d, s, n = BUF_A + 3, BUF_B + 5, 37
++        want = bytearray(t.before)
++        want[d - MEM_BASE:d - MEM_BASE + n] = t.before[s - MEM_BASE:s - MEM_BASE + n]
++        return t.call(d, s, n, n=n) & M32 == d and t.memory_is(want)
++
++    def set_probe():
++        t = _Trial(code, base, entry, rng)
++        d, n = BUF_A + 3, 37
++        want = bytearray(t.before)
++        want[d - MEM_BASE:d - MEM_BASE + n] = b"\xA5" * n
++        return t.call(d, 0x1A5, n, n=n) & M32 == d and t.memory_is(want)
++
++    if _try(copy_probe):
++        if _try(lambda: _is_memcpy(code, base, entry, rng, False)):
++            return "memmove" if _try(lambda: _is_memcpy(code, base, entry, rng, True)) else "memcpy"
++        return None
++    if _try(set_probe):
++        return "memset" if _try(lambda: _is_memset(code, base, entry, rng)) else None
++    if _try(lambda: _is_strlen(code, base, entry, rng)):
++        return "strlen"
++    style = _memcmp_style(code, base, entry, rng)
++    return f"memcmp_{style}" if style else None
++
++
++def candidates(code: bytes, base: int, funcs: list[tuple[int, int]], max_bytes: int = 2048):
++    """Functions worth interpreting: short, no calls or syscalls, and a backward branch (a loop)."""
++    for start, end in funcs:
++        size = end - start
++        if size < 12 or size > max_bytes or start < base or end - base > len(code):
++            continue
++        loop = False
++        ok = True
++        for a in range(start, end, 4):
++            w = struct.unpack_from(">I", code, a - base)[0]
++            op = w >> 26
++            if (op == 18 and w & 1) or op == 17 or (op == 16 and w & 1):
++                ok = False
++                break
++            if op == 19 and ((w >> 1) & 0x3FF) == 528:
++                ok = False
++                break
++            if op == 16 and not w & 2 and _sx(w & 0xFFFC, 16) < 0:
++                loop = True
++            if op == 18 and not w & 2 and _sx(w & 0x03FFFFFC, 26) < 0:
++                loop = True
++        if ok and loop:
++            yield start, end
++
++
++def find(code: bytes, base: int, funcs: list[tuple[int, int]]) -> dict[int, str]:
++    """{function start: kind} for every function recognised."""
++    out = {}
++    for start, end in candidates(code, base, funcs):
++        kind = classify(code[start - base:end - base], start, start)
++        if kind:
++            out[start] = kind
++    return out
++
++
++def main() -> int:
++    import argparse
++    import json
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument("code", help="raw big-endian PowerPC code")
++    ap.add_argument("--base", type=lambda x: int(x, 0), default=0)
++    ap.add_argument("--functions", required=True, help="JSON list of {start, end} (ints or hex strings)")
++    a = ap.parse_args()
++    code = open(a.code, "rb").read()
++    num = lambda v: int(v, 0) if isinstance(v, str) else int(v)  # noqa: E731
++    funcs = [(num(f["start"]), num(f["end"])) for f in json.load(open(a.functions))]
++    for addr, kind in sorted(find(code, a.base, funcs).items()):
++        print(f"0x{addr:08X} {kind}")
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9..14e2ae3 100644
+index 6a6d9d9..df5e3b0 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
 @@ -107,6 +107,7 @@ typedef struct ppu_context {
@@ -2450,7 +3315,97 @@ index 6a6d9d9..14e2ae3 100644
  } ppu_context;
  
  /* Memory access helpers (provided by runtime) */
-@@ -596,14 +597,21 @@ extern "C" void ps3_hle_call(unsigned int nid, ppu_context* ctx);
+@@ -300,6 +301,89 @@ static inline void vm_write64_mm(const ppu_mm* m, uint64_t a, uint64_t v)
+         return; }
+     vm_write64(a, v);
+ }
++/* --host-idioms: a function that tools/ppu_idioms.py proved (by running it) to be the
++ * title's own memcpy / memmove / memset / strlen / memcmp starts with one of these. Each
++ * does the whole job with the host routine and returns 1, or returns 0 to run the
++ * translated body as before -- whenever anything is out of the ordinary: a range not
++ * wholly inside plain guest memory, a store range touching a line an SPU has reserved (the
++ * translated stores raise its lost-reservation event), the gcm words that are special to
++ * 32-bit accesses, an armed diagnostic, overlapping memcpy operands, or a length that does
++ * not fit 30 bits. PS3RECOMP_HOST_IDIOMS=0 (g_ppu_host_idioms, runtime) turns them off. */
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern int g_ppu_host_idioms;
++#ifdef __cplusplus
++}
++#endif
++static inline int ppu_host_range_ok(const ppu_mm* m, uint32_t ea, uint64_t n, int store)
++{
++    if (n > 0x40000000ull) return 0;
++    if (!vm_mm_in(store ? m->st_span : m->ld_span, ea, (uint32_t)n)) return 0;
++    const uint32_t special = store ? m->put : m->poll;
++    if ((uint32_t)(special + 3u - ea) < (uint32_t)n + 3u) return 0;
++    if (store) {
++        if (__builtin_expect((g_barrier_sync_watch | g_null_sweep_hi) != 0, 0)) return 0;
++        const unsigned char* bits = g_spu_coh_bits;
++        if (bits)
++            for (uint32_t l = ea >> 7, e = (uint32_t)(((uint64_t)ea + n - 1u) >> 7); l <= e; l++)
++                if ((bits[l >> 3] >> (l & 7)) & 1u) return 0;
++    }
++    return 1;
++}
++static inline int ppu_host_memcpy(ppu_context* ctx, const ppu_mm* m, int overlap_ok)
++{
++    if (!g_ppu_host_idioms) return 0;
++    const uint32_t d = (uint32_t)ctx->gpr[3], s = (uint32_t)ctx->gpr[4];
++    const uint64_t n = ctx->gpr[5];
++    if (!n) return 1;
++    if (!overlap_ok && !((uint64_t)d + n <= s || (uint64_t)s + n <= d)) return 0;
++    if (!ppu_host_range_ok(m, d, n, 1) || !ppu_host_range_ok(m, s, n, 0)) return 0;
++    memmove(m->vb + d, m->vb + s, (size_t)n);
++    return 1;                                  /* r3 already holds the destination */
++}
++static inline int ppu_host_memset(ppu_context* ctx, const ppu_mm* m)
++{
++    if (!g_ppu_host_idioms) return 0;
++    const uint32_t d = (uint32_t)ctx->gpr[3];
++    const uint64_t n = ctx->gpr[5];
++    if (!n) return 1;
++    if (!ppu_host_range_ok(m, d, n, 1)) return 0;
++    memset(m->vb + d, (int)(ctx->gpr[4] & 0xFFu), (size_t)n);
++    return 1;
++}
++static inline int ppu_host_strlen(ppu_context* ctx, const ppu_mm* m)
++{
++    if (!g_ppu_host_idioms) return 0;
++    const uint32_t s = (uint32_t)ctx->gpr[3];
++    if (!vm_mm_in(m->ld_span, s, 1)) return 0;
++    const uint64_t room = (uint64_t)m->ld_span - (uint32_t)(s - 0x10000u);   /* bytes to the end of plain memory */
++    const void* z = memchr(m->vb + s, 0, (size_t)room);
++    if (!z) return 0;
++    const uint64_t len = (uint64_t)((const uint8_t*)z - (m->vb + s));
++    if ((uint32_t)(m->poll + 3u - s) < len + 4u) return 0;                   /* the gcm word inside the string */
++    ctx->gpr[3] = len;
++    return 1;
++}
++/* diff: returns a[i] - b[i] at the first difference; otherwise -1 / 0 / 1 */
++static inline int ppu_host_memcmp(ppu_context* ctx, const ppu_mm* m, int diff)
++{
++    if (!g_ppu_host_idioms) return 0;
++    const uint32_t a = (uint32_t)ctx->gpr[3], b = (uint32_t)ctx->gpr[4];
++    const uint64_t n = ctx->gpr[5];
++    int r = 0;
++    if (n) {
++        if (!ppu_host_range_ok(m, a, n, 0) || !ppu_host_range_ok(m, b, n, 0)) return 0;
++        const uint8_t* pa = m->vb + a; const uint8_t* pb = m->vb + b;
++        if (memcmp(pa, pb, (size_t)n) != 0) {
++            size_t i = 0;
++            while (pa[i] == pb[i]) i++;
++            r = diff ? (int)pa[i] - (int)pb[i] : (pa[i] < pb[i] ? -1 : 1);
++        }
++    }
++    ctx->gpr[3] = (uint64_t)(int64_t)r;
++    return 1;
++}
+ /* Outside a lifted function: a fresh copy per access. */
+ static inline uint8_t  vm_read8_inl (uint64_t a) { const ppu_mm m = ppu_mm_take(); return vm_read8_mm(&m, a); }
+ static inline uint16_t vm_read16_inl(uint64_t a) { const ppu_mm m = ppu_mm_take(); return vm_read16_mm(&m, a); }
+@@ -596,14 +680,21 @@ extern "C" void ps3_hle_call(unsigned int nid, ppu_context* ctx);
  /* Trampoline function pointer for cross-fragment branches (TLS).
   * PPU_THREAD_LOCAL comes from ppu_recomp.h, included above. */
  extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
@@ -2474,7 +3429,32 @@ index 6a6d9d9..14e2ae3 100644
      } \\
  } while(0)
  
-@@ -4282,9 +4290,16 @@ class PPULifter:
+@@ -1052,6 +1143,10 @@ class PPULifter:
+         # opt-in open-reservation counts (PS3RECOMP_PPU_RESV_OPEN_COUNT) before
+         # reading. Off by default; the output is then unchanged.
+         self.resv_open_count: bool = False
++        # --host-idioms: {function start -> kind} from tools/ppu_idioms.py (memcpy, memmove,
++        # memset, strlen, memcmp_diff, memcmp_sign). Each gets a guarded host fast path in
++        # front of its unchanged body (ppu_host_* in the header).
++        self.host_idioms: dict[int, str] = {}
+         # addr(int) -> recovered name label (from Ghidra analysis). Emitted as a
+         # comment above func_ADDR so dispatch stays address-based.
+         self.name_map: dict[int, str] = {}
+@@ -4197,6 +4292,13 @@ class PPULifter:
+                       f"extern int {g};", "#endif"]
+         lines.append(f"void {weak}{func.name}(ppu_context* ctx) {{")
+         lines.append("    PPU_MM_SNAP")
++        idiom = self.host_idioms.get(func.start_addr)
++        if idiom:
++            call = {"memcpy": "ppu_host_memcpy(ctx, &_mm, 0)", "memmove": "ppu_host_memcpy(ctx, &_mm, 1)",
++                    "memset": "ppu_host_memset(ctx, &_mm)", "strlen": "ppu_host_strlen(ctx, &_mm)",
++                    "memcmp_diff": "ppu_host_memcmp(ctx, &_mm, 1)",
++                    "memcmp_sign": "ppu_host_memcmp(ctx, &_mm, 0)"}[idiom]
++            lines.append(f"    if ({call}) return;   /* host idiom: this function is the title's {idiom.split('_')[0]} */")
+         for bline in _fuse_cr(func.body_lines):
+             lines.append(f"    {bline}" if not bline.endswith(":") else bline)
+ 
+@@ -4282,9 +4384,16 @@ class PPULifter:
          os.replace(tmp, path)
          return True
  
@@ -2492,7 +3472,7 @@ index 6a6d9d9..14e2ae3 100644
          """Write the C source split across chunk files. MSVC refuses sources
          past 16,777,215 lines (C4049/C1088), which a large game exceeds in a
          single file; splitting also lets the build compile chunks in parallel
-@@ -4304,10 +4319,15 @@ class PPULifter:
+@@ -4304,10 +4413,15 @@ class PPULifter:
          table. The ranges depend only on the function list, so a relift that
          changes one function's body rewrites one file and leaves the others
          byte-identical (and, through write_if_changed, untouched)."""
@@ -2510,7 +3490,7 @@ index 6a6d9d9..14e2ae3 100644
  
          preamble = self._preamble_lines()
          written: list[str] = []
-@@ -4351,25 +4371,34 @@ class PPULifter:
+@@ -4351,25 +4465,34 @@ class PPULifter:
                      print(f"  WARNING: chunk {k} has {len(preamble) + len(cur)} lines "
                            f"(> {max_lines}); raise --chunks for MSVC", flush=True)
                  flush(cur, name=f"{base}_{k:03d}{ext}")
@@ -2549,7 +3529,48 @@ index 6a6d9d9..14e2ae3 100644
          print(f"  {changed} of {len(written)} source files changed", flush=True)
          return written
  
-@@ -5046,6 +5075,11 @@ def main() -> None:
+@@ -5018,6 +5141,40 @@ def _parallel_lift(lifter, func_bounds, segs, big_endian, jobs):
+                 body_lines=body, calls=calls, fallthrough_to=ft))
+ 
+ 
++def _find_host_idioms(lifter, seg_blobs, big_endian, args) -> None:
++    """--host-idioms: classify candidate functions by running them (ppu_idioms) and record the
++    matches on the lifter, which emits their fast paths. Writes host_idioms.json for the log."""
++    if not getattr(args, "host_idioms", False) or not big_endian:
++        return
++    import ppu_idioms
++    t0 = time.time()
++    found: dict[int, str] = {}
++    tested = 0
++    for seg_base, blob in seg_blobs:
++        funcs = [(f.start_addr, f.end_addr) for f in lifter.functions
++                 if seg_base <= f.start_addr and f.end_addr <= seg_base + len(blob)
++                 and f.start_addr not in lifter.hle_stub_nids]
++        # (A candidate that can run off its end is rejected when it does: no filter needed.)
++        cands = list(ppu_idioms.candidates(blob, seg_base, funcs))
++        tested += len(cands)
++        for start, end in cands:
++            kind = ppu_idioms.classify(blob[start - seg_base:end - seg_base], start, start)
++            if kind:
++                found[start] = kind
++    lifter.host_idioms = found
++    counts: dict[str, int] = {}
++    for k in found.values():
++        counts[k] = counts.get(k, 0) + 1
++    print(f"Host idioms: {len(found)} of {tested} candidate functions recognised by behaviour"
++          + (" (" + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) + ")" if found else "")
++          + f" in {time.time() - t0:.0f} s", flush=True)
++    try:
++        with open(os.path.join(args.output, "host_idioms.json"), "w") as f:
++            json.dump({f"0x{a:08X}": k for a, k in sorted(found.items())}, f, indent=1)
++    except OSError:
++        pass
++
++
+ def main() -> None:
+     parser = argparse.ArgumentParser(description="PPU to C lifter for PS3 recompilation")
+     parser.add_argument("input", help="Input ELF or raw binary")
+@@ -5046,6 +5203,11 @@ def main() -> None:
                               "units: GCC needs about 2 GB at -O1 for 240k lines, "
                               "so a host short on memory wants ~150000. With "
                               "--chunks, only the threshold for a warning.")
@@ -2561,7 +3582,25 @@ index 6a6d9d9..14e2ae3 100644
      parser.add_argument("--chunks", type=int, default=0,
                          help="Split the source into this many files cut by guest "
                               "code bytes, plus <source>_table for the function "
-@@ -5667,9 +5701,18 @@ def main() -> None:
+@@ -5075,6 +5237,9 @@ def main() -> None:
+                              "PS3RECOMP_PPU_RESV_OPEN_COUNT=1 can skip "
+                              "reservation-break scans. Output is unchanged "
+                              "without it")
++    parser.add_argument("--host-idioms", action="store_true",
++                        help="find the title's own memcpy/memmove/memset/strlen/memcmp by running "
++                             "each candidate (tools/ppu_idioms.py) and give them host fast paths")
+     parser.add_argument("--weak", action="store_true",
+                         help="Emit lifted function definitions as weak symbols "
+                              "so a port's idiomatic overrides (strong symbols "
+@@ -5656,6 +5821,7 @@ def main() -> None:
+ 
+     import glob as _glob
+     base = args.source_name[:-2] if args.source_name.endswith(".c") else args.source_name
++    _find_host_idioms(lifter, seg_blobs, big_endian, args)
+     if args.single_file:
+         # One ppu_recomp.c (the old layout). Slower to compile for huge images,
+         # but some workflows post-process a single file (e.g. flOw's vmx_splice).
+@@ -5667,9 +5833,18 @@ def main() -> None:
          print(f"Wrote {os.path.basename(src_path)}")
      else:
          print("Writing C source (split into chunks)...", flush=True)
@@ -2711,6 +3750,374 @@ index a942e12..b443b59 100644
  #define PPU_TLS_TP 0x74000130
  static uint32_t ppu_cb_stack_sp(ppu_context*) { return 0x50000; }
  static unsigned calls=0;static bool throwing=false,trampoline=false;
+diff --git a/tools/test_ppu_host_idioms_e2e.py b/tools/test_ppu_host_idioms_e2e.py
+new file mode 100644
+index 0000000..a425379
+--- /dev/null
++++ b/tools/test_ppu_host_idioms_e2e.py
+@@ -0,0 +1,198 @@
++#!/usr/bin/env python3
++"""--host-idioms end to end: PowerPC routines compiled with clang are lifted with their host
++fast paths, the lifted C++ is built on the host, and every routine gives the same memory and
++return value with the fast path on, off (g_ppu_host_idioms = 0), and in the guarded cases
++(overlapping memcpy, a store range holding an SPU-reserved line), where the translated body
++must run instead."""
++import json
++import os
++import subprocess
++import sys
++import tempfile
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)
++import test_ppu_idioms as corpus
++
++BASE = 0x00010000
++
++DRIVER = r'''
++#include "ppu_recomp.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++static uint8_t* g_mem;
++extern "C" { extern unsigned long slow_stores; }
++static uint64_t rng = 0x243F6A8885A308D3ull;
++static uint32_t rnd(){ rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 16); }
++typedef void (*fn_t)(ppu_context*);
++struct Case { const char* name; fn_t fn; int kind; };   /* 0 copy, 1 set, 2 strlen, 3 memcmp */
++static const uint32_t A = 0x00100000, B = 0x00180000, REGION = 0x00200000, STACK = 0x00300000;
++static std::vector<uint8_t> snap;
++static uint64_t run(const Case& c, uint64_t a3, uint64_t a4, uint64_t a5, int host)
++{
++    g_ppu_host_idioms = host;
++    ppu_context ctx; memset(&ctx, 0, sizeof ctx);
++    ctx.gpr[1] = STACK; ctx.gpr[3] = a3; ctx.gpr[4] = a4; ctx.gpr[5] = a5;
++    c.fn(&ctx);
++    while (ctx.tramp_fn) { auto t = ctx.tramp_fn; ctx.tramp_fn = nullptr; t(&ctx); }
++    return ctx.gpr[3];
++}
++static int fails;
++static void check(const Case& c, uint64_t a3, uint64_t a4, uint64_t a5, const char* what, int expect_fast)
++{
++    std::vector<uint8_t> init(g_mem + A - 0x1000, g_mem + REGION + 0x1000);
++    slow_stores = 0;
++    const uint64_t r_host = run(c, a3, a4, a5, 1);
++    const unsigned long host_slow = slow_stores;
++    std::vector<uint8_t> m_host(g_mem + A - 0x1000, g_mem + REGION + 0x1000);
++    memcpy(g_mem + A - 0x1000, init.data(), init.size());
++    const uint64_t r_lift = run(c, a3, a4, a5, 0);
++    std::vector<uint8_t> m_lift(g_mem + A - 0x1000, g_mem + REGION + 0x1000);
++    const bool same_ret = c.kind >= 2 ? (uint32_t)r_host == (uint32_t)r_lift : r_host == r_lift;
++    if (!same_ret || m_host != m_lift) {
++        fails++;
++        printf("FAIL %s (%s): host r3=%llx lifted r3=%llx memory %s\n", c.name, what,
++               (unsigned long long)r_host, (unsigned long long)r_lift, m_host == m_lift ? "same" : "DIFFERS");
++    }
++    (void)host_slow; (void)expect_fast;
++}
++int main()
++{
++    g_mem = (uint8_t*)calloc(1, 0x02000000); vm_base = g_mem;
++    static unsigned char bits[0x02000000 / 128 / 8];
++    Case cases[] = {
++CASES
++    };
++    for (const Case& c : cases) {
++        for (int t = 0; t < 400; t++) {
++            for (uint32_t i = 0; i < REGION - A + 0x2000; i++) g_mem[A - 0x1000 + i] = (uint8_t)rnd();
++            const uint32_t n = t < 40 ? (uint32_t)t : rnd() % (t % 7 == 0 ? 70000 : 600);
++            const uint32_t d = A + rnd() % 64, s = B + rnd() % 64;
++            if (c.kind == 0) {
++                check(c, d, s, n, "disjoint", 1);
++                if (n > 1) { const uint32_t k = 1 + rnd() % (n < 40 ? n : 40);
++                    check(c, d, d + k, n, "overlap forward", 0);
++                    check(c, d + k, d, n, "overlap backward", 0); }
++            } else if (c.kind == 1) {
++                static const uint32_t vals[] = { 0, 0x100, 0xFF, 0x80, 0xFFFFFF00u };
++                check(c, d, t < 5 ? vals[t] : rnd(), n, "fill", 1);
++            } else if (c.kind == 2) {
++                for (uint32_t i = 0; i < n; i++) if (!g_mem[d + i]) g_mem[d + i] = 1;
++                g_mem[d + n] = 0;
++                check(c, d, 0, 0, "string", 1);
++            } else {
++                memcpy(g_mem + s, g_mem + d, n);
++                if (n && (t & 1)) g_mem[s + rnd() % n] ^= (uint8_t)(1 + rnd() % 255);
++                check(c, d, s, n, "compare", 1);
++            }
++        }
++        if (c.kind <= 1) {            /* a reserved line inside the store range: the translated body runs */
++            g_spu_coh_bits = bits;
++            const uint32_t d = A + 300, n = 5000;
++            bits[((d + 2000) >> 7) >> 3] |= (unsigned char)(1u << (((d + 2000) >> 7) & 7));
++            slow_stores = 0;
++            run(c, d, c.kind ? 0x5A : B, n, 1);
++            if (!slow_stores) { fails++; printf("FAIL %s: host path wrote over an SPU-reserved line\n", c.name); }
++            memset(bits, 0, sizeof bits); g_spu_coh_bits = nullptr;
++            slow_stores = 0;
++            run(c, d, c.kind ? 0x5A : B, n, 1);
++            if (slow_stores) { fails++; printf("FAIL %s: fast path not taken on plain memory\n", c.name); }
++        }
++    }
++    if (fails) { printf("FAIL: %d mismatches\n", fails); return 1; }
++    printf("ok: %zu routines, host fast path == translated body\n", sizeof cases / sizeof cases[0]);
++    return 0;
++}
++'''
++
++STUBS = r'''
++#include <cstdint>
++#include <cstring>
++extern "C" {
++uint8_t* vm_base = nullptr;
++int vm_inline_ok = 1, vm_inline_st_ok = 1, g_ppu_host_idioms = 1;
++uint32_t ppu_vm_size = 0x02000000, ppu_hle_inject_base = 0x01F00000;
++uint32_t g_barrier_sync_watch = 0, g_null_sweep_hi = 0;
++const unsigned char* g_spu_coh_bits = nullptr;
++unsigned long slow_stores;
++uint8_t vm_read8(uint64_t a){ return vm_base[(uint32_t)a]; }
++uint16_t vm_read16(uint64_t a){ uint16_t v; memcpy(&v, vm_base+(uint32_t)a, 2); return __builtin_bswap16(v); }
++uint32_t vm_read32(uint64_t a){ uint32_t v; memcpy(&v, vm_base+(uint32_t)a, 4); return __builtin_bswap32(v); }
++uint64_t vm_read64(uint64_t a){ uint64_t v; memcpy(&v, vm_base+(uint32_t)a, 8); return __builtin_bswap64(v); }
++void vm_write8(uint64_t a, uint8_t v){ slow_stores++; vm_base[(uint32_t)a] = v; }
++void vm_write16(uint64_t a, uint16_t v){ slow_stores++; v = __builtin_bswap16(v); memcpy(vm_base+(uint32_t)a, &v, 2); }
++void vm_write32(uint64_t a, uint32_t v){ slow_stores++; v = __builtin_bswap32(v); memcpy(vm_base+(uint32_t)a, &v, 4); }
++void vm_write64(uint64_t a, uint64_t v){ slow_stores++; v = __builtin_bswap64(v); memcpy(vm_base+(uint32_t)a, &v, 8); }
++void ps3_indirect_call(void*){} void ps3_indirect_call_to(void*, uint32_t){}
++void ps3_hle_call(unsigned, void*){} void lv2_syscall(void*){}
++uint64_t ppu_timebase_now(){ return 0; }
++}
++'''
++
++KIND = {"memcpy": 0, "memmove": 0, "memset": 1, "strlen": 2, "memcmp_diff": 3, "memcmp_sign": 3}
++
++
++def main():
++    cxx = os.environ.get("CXX") or "c++"
++    with tempfile.TemporaryDirectory() as tmp:
++        built = corpus.build(tmp, ["-O2"])
++        if not built:
++            print("SKIP: no clang that targets powerpc64")
++            return 0
++        code, funcs = built
++        raw = os.path.join(tmp, "code.bin")
++        open(raw, "wb").write(code)
++        fl = os.path.join(tmp, "funcs.json")
++        json.dump([{"start": BASE + a, "end": BASE + b} for a, b in sorted(funcs.values())], open(fl, "w"))
++        out = os.path.join(tmp, "lift")
++        r = subprocess.run([sys.executable, os.path.join(HERE, "ppu_lifter.py"), raw, "--raw", "--base", hex(BASE),
++                            "--functions", fl, "--output", out, "--host-idioms", "--jobs", "1"],
++                           capture_output=True, text=True)
++        if r.returncode:
++            print(r.stdout[-2000:], r.stderr[-2000:])
++            return 1
++        line = next((l for l in r.stdout.splitlines() if l.startswith("Host idioms:")), "")
++        print(line)
++        found = json.load(open(os.path.join(out, "host_idioms.json")))
++        by_addr = {BASE + a: n for n, (a, b) in funcs.items()}
++        cases = []
++        for addr, kind in found.items():
++            name = by_addr[int(addr, 16)]
++            if name.startswith("not_"):
++                print(f"FAIL: look-alike {name} got a host fast path")
++                return 1
++            cases.append(f'        {{ "{name}", func_{int(addr, 16):08X}, {KIND[kind]} }},')
++        if len(cases) != len(corpus.EXPECT):
++            print(f"FAIL: {len(cases)} fast paths, expected {len(corpus.EXPECT)}")
++            return 1
++        srcs = [os.path.join(out, f) for f in os.listdir(out) if f.endswith(".cpp")]
++        text = "".join(open(s).read() for s in srcs)
++        if text.count("/* host idiom:") != len(cases):
++            print("FAIL: fast-path lines in the lifted source do not match the matches")
++            return 1
++        drv = os.path.join(tmp, "driver.cpp")
++        open(drv, "w").write(DRIVER.replace("CASES", "\n".join(cases)))
++        stubs = os.path.join(tmp, "stubs.cpp")
++        open(stubs, "w").write(STUBS)
++        exe = os.path.join(tmp, "t")
++        root = os.path.dirname(HERE)
++        b = subprocess.run([cxx, "-std=c++17", "-O1", "-w", "-I", out, "-I", os.path.join(root, "runtime", "ppu"),
++                            "-I", os.path.join(root, "runtime"), "-I", os.path.join(root, "include"),
++                            drv, stubs, *srcs, "-o", exe, "-Wl,--unresolved-symbols=ignore-all"],
++                           capture_output=True, text=True)
++        if b.returncode:
++            print(b.stderr[-3000:])
++            return 1
++        t = subprocess.run([exe], capture_output=True, text=True, timeout=600)
++        print(t.stdout.strip()[-1500:])
++        if t.returncode:
++            print(t.stderr[-500:])
++            return 1
++    print("PASS: host idioms end to end")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tools/test_ppu_idioms.py b/tools/test_ppu_idioms.py
+new file mode 100644
+index 0000000..ed26557
+--- /dev/null
++++ b/tools/test_ppu_idioms.py
+@@ -0,0 +1,158 @@
++#!/usr/bin/env python3
++"""ppu_idioms: real PowerPC code is classified by behaviour, and look-alikes are rejected.
++
++Compiles a corpus with clang for big-endian PPC64 (skipped without such a clang), runs
++ppu_idioms.find over every function, and checks each verdict. The look-alikes are the point:
++each differs from the real routine in one way a pattern match would miss."""
++import os
++import shutil
++import subprocess
++import sys
++import tempfile
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, HERE)
++import ppu_idioms
++
++CORPUS = r'''
++typedef unsigned long size_t;
++typedef unsigned char u8;
++typedef unsigned long long u64;
++typedef unsigned int u32;
++#define NI __attribute__((noinline))
++
++/* ---- the real things, in several shapes ---- */
++NI void* cpy_bytes(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; while (n--) *a++ = *b++; return d; }
++NI void* cpy_index(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; for (size_t i = 0; i < n; i++) a[i] = b[i]; return d; }
++NI void* cpy_words(void* d, const void* s, size_t n) {
++    u8* a = d; const u8* b = s;
++    while (n && ((size_t)a & 7)) { *a++ = *b++; n--; }
++    while (n >= 8) { u64 w; __builtin_memcpy(&w, b, 8); *(u64*)a = w; a += 8; b += 8; n -= 8; }
++    while (n--) *a++ = *b++;
++    return d; }
++NI void* cpy_back(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; while (n) { n--; a[n] = b[n]; } return d; }
++NI void* mov(void* d, const void* s, size_t n) {
++    u8* a = d; const u8* b = s;
++    if (a < b) { while (n--) *a++ = *b++; } else { while (n) { n--; a[n] = b[n]; } }
++    return d; }
++NI void* set_bytes(void* d, int c, size_t n) { u8* a = d; while (n--) *a++ = (u8)c; return d; }
++NI void* set_words(void* d, int c, size_t n) {
++    u8* a = d; u64 w = (u8)c; w |= w << 8; w |= w << 16; w |= w << 32;
++    while (n && ((size_t)a & 7)) { *a++ = (u8)c; n--; }
++    while (n >= 8) { *(u64*)a = w; a += 8; n -= 8; }
++    while (n--) *a++ = (u8)c;
++    return d; }
++NI size_t len_bytes(const char* s) { const char* p = s; while (*p) p++; return (size_t)(p - s); }
++NI size_t len_index(const char* s) { size_t n = 0; while (s[n]) n++; return n; }
++NI int cmp_diff(const void* x, const void* y, size_t n) {
++    const u8* a = x; const u8* b = y;
++    for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return (int)a[i] - (int)b[i];
++    return 0; }
++NI int cmp_sign(const void* x, const void* y, size_t n) {
++    const u8* a = x; const u8* b = y;
++    for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
++    return 0; }
++
++/* ---- look-alikes: each must be rejected ---- */
++NI void* not_cpy_short(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; if (n) n--; while (n--) *a++ = *b++; return d; }
++NI void* not_cpy_long(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; n++; while (n--) *a++ = *b++; return d; }
++NI void* not_cpy_ret_end(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; while (n--) *a++ = *b++; return a; }
++NI void* not_cpy_stop0(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; while (n-- && (*a++ = *b++)) {} return d; }
++NI void* not_cpy_upper(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s;
++    while (n--) { u8 c = *b++; *a++ = (c >= 'a' && c <= 'z') ? (u8)(c - 32) : c; } return d; }
++NI void* not_cpy_swap(void* d, void* s, size_t n) { u8* a = d; u8* b = s; while (n--) { u8 t = *a; *a++ = *b; *b++ = t; } return d; }
++NI void* not_cpy_xor(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; while (n--) *a++ ^= *b++; return d; }
++NI void* not_cpy_cap(void* d, const void* s, size_t n) { u8* a = d; const u8* b = s; if (n > 1000) n = 1000; while (n--) *a++ = *b++; return d; }
++NI void* not_set_wide(void* d, int c, size_t n) { unsigned short* a = d; while (n--) *a++ = (unsigned short)c; return d; }
++NI void* not_set_plus(void* d, int c, size_t n) { u8* a = d; while (n--) *a++ = (u8)(c + 1); return d; }
++NI void* not_set_skip0(void* d, int c, size_t n) { u8* a = d; if (!c) return d; while (n--) *a++ = (u8)c; return d; }
++NI size_t not_len_nl(const char* s) { size_t n = 0; while (s[n] && s[n] != '\n') n++; return n; }
++NI size_t not_len_cap(const char* s) { size_t n = 0; while (s[n] && n < 255) n++; return n; }
++NI size_t not_len_plus(const char* s) { size_t n = 0; while (s[n]) n++; return n + 1; }
++NI int not_cmp_eq(const void* x, const void* y, size_t n) { const u8* a = x; const u8* b = y;
++    for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return 1; return 0; }
++NI int not_cmp_case(const void* x, const void* y, size_t n) { const u8* a = x; const u8* b = y;
++    for (size_t i = 0; i < n; i++) { u8 p = a[i] | 32, q = b[i] | 32; if (p != q) return (int)p - (int)q; } return 0; }
++NI u32 not_sum(const void* x, size_t n) { const u8* a = x; u32 s = 0; while (n--) s += *a++; return s; }
++'''
++
++EXPECT = {
++    "cpy_bytes": "memcpy", "cpy_index": "memcpy", "cpy_words": "memcpy", "cpy_back": "memcpy",
++    "mov": "memmove", "set_bytes": "memset", "set_words": "memset",
++    "len_bytes": "strlen", "len_index": "strlen", "cmp_diff": "memcmp_diff", "cmp_sign": "memcmp_sign",
++}
++
++
++def tool(name):
++    for cand in (name, name + "-18", name + "-19", name + "-17", name + "-16", name + "-15"):
++        if shutil.which(cand):
++            return cand
++    return None
++
++
++def build(tmp, flags):
++    clang, nm, objcopy = tool("clang"), tool("llvm-nm"), tool("llvm-objcopy")
++    if not (clang and nm and objcopy):
++        return None
++    src = os.path.join(tmp, "corpus.c")
++    open(src, "w").write(CORPUS)
++    obj = os.path.join(tmp, "corpus.o")
++    r = subprocess.run([clang, "--target=powerpc64-unknown-linux-gnu", "-mabi=elfv2", "-fno-builtin",
++                        "-ffreestanding", "-fno-unroll-loops", *flags, "-c", src, "-o", obj],
++                       capture_output=True, text=True)
++    if r.returncode:
++        return None
++    raw = os.path.join(tmp, "text.bin")
++    subprocess.run([objcopy, "-O", "binary", "--only-section=.text", obj, raw], check=True)
++    syms = subprocess.run([nm, "-S", "--defined-only", obj], capture_output=True, text=True, check=True).stdout
++    funcs = {}
++    for line in syms.splitlines():
++        p = line.split()
++        if len(p) == 4 and p[2] in "Tt":
++            funcs[p[3]] = (int(p[0], 16), int(p[0], 16) + int(p[1], 16))
++    return open(raw, "rb").read(), funcs
++
++
++def main():
++    ran = 0
++    for flags in (["-O1"], ["-O2"], ["-Os"], ["-O2", "-mcpu=970", "-maltivec"]):
++        with tempfile.TemporaryDirectory() as tmp:
++            built = build(tmp, flags)
++        if not built:
++            continue
++        code, funcs = built
++        base = 0x00010000
++        found = ppu_idioms.find(code, base, [(base + a, base + b) for a, b in funcs.values()])
++        by_name = {n: found.get(base + a) for n, (a, b) in funcs.items()}
++        bad = []
++        for name, kind in sorted(by_name.items()):
++            want = EXPECT.get(name)
++            if name.startswith("not_"):
++                if kind is not None:
++                    bad.append(f"{name}: a look-alike was accepted as {kind}")
++            elif kind != want and kind is not None:
++                # a real routine may go unrecognised (an instruction outside the model),
++                # but must never be recognised as something else
++                if not (want == "memcpy" and kind == "memmove" and name == "cpy_never"):
++                    bad.append(f"{name}: classified {kind}, is {want}")
++        hits = sum(1 for n in EXPECT if by_name.get(n) == EXPECT[n])
++        print(f"{' '.join(flags)}: {hits}/{len(EXPECT)} routines recognised, "
++              f"{sum(1 for n in by_name if n.startswith('not_'))} look-alikes rejected"
++              + ("" if hits == len(EXPECT) else "  (unrecognised: "
++                 + ", ".join(n for n in EXPECT if by_name.get(n) != EXPECT[n]) + ")"))
++        if bad:
++            print("FAIL:\n  " + "\n  ".join(bad))
++            return 1
++        if flags in (["-O1"], ["-Os"]) and hits != len(EXPECT):
++            print("FAIL: plain scalar code must be fully recognised")
++            return 1
++        ran += 1
++    if not ran:
++        print("SKIP: no clang that targets powerpc64")
++        return 0
++    print("PASS: routines recognised by behaviour; every look-alike rejected")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
 diff --git a/tools/test_ppu_lifter_hot.py b/tools/test_ppu_lifter_hot.py
 new file mode 100644
 index 0000000..cd8822e
@@ -2874,10 +4281,10 @@ index 0000000..b6c820f
 +    sys.exit(main())
 diff --git a/tools/test_spu_idle_backoff.py b/tools/test_spu_idle_backoff.py
 new file mode 100644
-index 0000000..7c257fa
+index 0000000..7b6f52a
 --- /dev/null
 +++ b/tools/test_spu_idle_backoff.py
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,48 @@
 +#!/usr/bin/env python3
 +"""Drive the idle-poll back-off with SSX-style polling, writes and slow reads."""
 +import os
@@ -2922,6 +4329,8 @@ index 0000000..7c257fa
 +
 +    err = run(binary, tmp)
 +    assert "[spu] idle-poll back-off on" in err, err
++    run(binary, tmp, "watch", extra={"SPU_IDLE_MAX_US": "50000"})
++    run(binary, tmp, "watch", extra={"SPU_IDLE_MAX_US": "50000", "SPU_IDLE_WATCH": "0"})
 +    err = run(binary, tmp, "off", extra={"SPU_IDLE_BACKOFF": "0"})
 +    assert "idle-poll back-off on" not in err, err
 diff --git a/tools/test_spu_lifter_merge_chunks.py b/tools/test_spu_lifter_merge_chunks.py

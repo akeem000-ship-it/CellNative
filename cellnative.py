@@ -1084,8 +1084,22 @@ def lift(tc, elf, work, log, rep, hot=None):
     rep.stage("Translating PS3 code to C++")
     t0 = time.time()
     run([tc.python(), os.path.join(tools, "ppu_lifter.py"), elf, "--functions", funcs,
-         "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES)]
+         "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES),
+         # the game's own memcpy/memset/strlen/memcmp, found by running them, call the phone's
+         "--host-idioms"]
         + (["--hot-functions", hot] if hot else []), rep, log=log)
+    try:
+        with open(os.path.join(recomp, "host_idioms.json")) as f:
+            idioms = json.load(f)
+        if idioms:
+            kinds = {}
+            for k in idioms.values():
+                k = k.split("_")[0]
+                kinds[k] = kinds.get(k, 0) + 1
+            rep.log("The game's own " + ", ".join(f"{k} (x{n})" if n > 1 else k for k, n in sorted(kinds.items()))
+                    + " found by running them: they now use the phone's fast versions")
+    except (OSError, ValueError):
+        pass
     srcs = [f for f in os.listdir(recomp) if f.endswith((".c", ".cpp"))]
     sizes = [os.path.getsize(os.path.join(recomp, f)) for f in srcs]
     size = sum(sizes)

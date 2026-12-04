@@ -22,6 +22,9 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | Performance hints (ADPF) | Tells Android each frame's work time against the 33.3 ms target (or the frame cap), so the governor raises clocks and uses the big cores for the busiest threads. | `CELLNATIVE_ADPF=0` |
 | SPU idle back-off | An SPU that keeps re-reading data that has not changed (a job kernel with nothing to do) naps instead of spinning a core. Its own writes do not count as news. | `SPU_IDLE_BACKOFF=0` |
 | Wake on write | An idle SPU's nap ends at once when the PPU or another SPU writes a line it holds a reservation on, or writes its mailbox. | `SPU_IDLE_WAKE=0` |
+| Wake on write (plain reads) | The same for an SPU that polls with plain reads: the lines it polls are watched during each nap. | `SPU_IDLE_WATCH=0` |
+| Native SPU float mode | SPU code runs with the CPU rounding toward zero and flushing denormals, as an SPU does, so each single-precision op is one native instruction (about 3x the throughput). Bit-identical to the exact forms (checked on arm64). | `SPU_FLOAT_RZ=0` |
+| Host memcpy/memset/strlen/memcmp | The converter runs every small loop function of the game in a PowerPC interpreter and compares it with the C library's definition; the ones that match exactly call the phone's routine first. The translated body still runs for anything unusual (overlap, SPU-reserved lines, armed diagnostics). The conversion log lists what was found. | `PS3RECOMP_HOST_IDIOMS=0` |
 | SPU MFC engine memo | Each SPU context remembers its DMA engine instead of taking a shared lock on every channel access. | `SPU_MFC_LOOKUP_CACHE=0` |
 | PPU yield back-off | A PPU thread that keeps yielding with nothing to do naps briefly. | `PPU_YIELD_BACKOFF=0` |
 | getenv cache | The runtime reads its debug switches with getenv on hot paths; answers are cached until the environment changes. | `CELLNATIVE_ENV_CACHE=0` |

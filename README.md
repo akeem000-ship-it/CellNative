@@ -44,6 +44,8 @@ CMake and Ninja.
 Making it faster: turn on **CPU profile** on the game's page, play a few minutes, then Convert again with the
 phone connected: the busiest functions get full optimisation. **Maximum optimization** in the converter
 compiles all of the game's code at -O2 (several hours; an overnight build).
+[docs/performance.md](docs/performance.md) explains the performance lines in the log and the switches for
+each optimisation.
 
 Phone app features so far: game library with play time, per-game settings, save backup and restore, on-screen
 controls (hidden automatically when a controller is used), frame-rate cap (changeable while playing),

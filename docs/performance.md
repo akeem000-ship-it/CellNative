@@ -1,0 +1,42 @@
+# Performance notes and switches
+
+What the runtime does to run well on a phone, how to read the numbers in the log, and the switches that turn
+each piece off. Switches go in the game's page in the phone app: **Troubleshooting > Extra settings**, one
+`NAME=value` per line. Leave them empty normally.
+
+## Reading a log
+
+| Line | What it says |
+| --- | --- |
+| `[RSX FPS] display=… avg_ms=… p95_ms=… gpu_wait_ms=…` | Once a second. `gpu_wait_ms` is how long each frame the CPU side waited on the GPU or the display: near the frame time means the GPU (or the display) is the limit, near 0 means the CPU side is. The overlay shows it as "GPU wait". |
+| `[cpu] total …: name pct \| …` | Every 5 s: the busiest threads and how much of one core each used. `ppu …` threads are the game's PPU threads, `spuN …` its SPU threads. |
+| `[spu-idle] spuN …: slept X% (… naps, … cut short by a write)` | Every 5 s per SPU thread: how much of the time an idle SPU slept instead of spinning, and why it woke. |
+| `[adpf] N frames reported, M over the 33.3 ms target` | Every 5 s while the performance-hint session is on. |
+| `[prof] busiest: …` / `[prof] including what they call: …` | With **CPU profile** on: where the time goes, by function and thread. The second line credits time spent in libc or the linker to the game function that called it. |
+| `--- HLE calls (last 10s) ---` and the poll list | With **CPU profile** on: the firmware calls made most often and the sleep calls that spin, by thread and calling address. |
+
+## What is on by default, and its switch
+
+| Feature | What it does | Off |
+| --- | --- | --- |
+| Performance hints (ADPF) | Tells Android each frame's work time against the 33.3 ms target (or the frame cap), so the governor raises clocks and uses the big cores for the busiest threads. | `CELLNATIVE_ADPF=0` |
+| SPU idle back-off | An SPU that keeps re-reading data that has not changed (a job kernel with nothing to do) naps instead of spinning a core. Its own writes do not count as news. | `SPU_IDLE_BACKOFF=0` |
+| Wake on write | An idle SPU's nap ends at once when the PPU or another SPU writes a line it holds a reservation on, or writes its mailbox. | `SPU_IDLE_WAKE=0` |
+| SPU MFC engine memo | Each SPU context remembers its DMA engine instead of taking a shared lock on every channel access. | `SPU_MFC_LOOKUP_CACHE=0` |
+| PPU yield back-off | A PPU thread that keeps yielding with nothing to do naps briefly. | `PPU_YIELD_BACKOFF=0` |
+| getenv cache | The runtime reads its debug switches with getenv on hot paths; answers are cached until the environment changes. | `CELLNATIVE_ENV_CACHE=0` |
+| Shader and pipeline caches | Translated shaders and Vulkan pipelines are kept between runs (`.cellnative_shadercache` in the game's save folder). | delete the folder to rebuild |
+| CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
+
+Built in (no switch): lifted code keeps its pending branch target and the SPU's hot per-thread state in the
+thread's context rather than in thread-local storage (in an Android app library every thread-local access is a
+call into the dynamic linker), and the game library binds its own symbols (`-Bsymbolic`), so calls between the
+game's functions are direct branches instead of going through PLT stubs.
+
+## Making a game faster
+
+1. Turn on **CPU profile** on the game's page and play a few minutes of the slow part.
+2. Convert again on the PC with the phone connected: the converter fetches the profile and compiles the
+   busiest functions with full optimisation. **Maximum optimization** compiles all of the game's code that way
+   (an overnight build).
+3. Send the log (game page > Share log) with the `[prof]`, `[cpu]` and `[spu-idle]` lines when asking for help.

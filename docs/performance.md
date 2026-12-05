@@ -140,3 +140,15 @@ the other: the frame's batch was submitted at the present and waited for (32 to 
 - `SPU_MODULES_SKIP` did nothing in 0.6.39 (the check was never called). It works now.
 - Still open: sound stops when gameplay starts (80 s into log 30), and the SPU thread stop at
   0x030F8 from log 29 (not seen in log 30).
+
+## 0.6.41
+
+Log 31 (0.6.40): the SSX tutorial runs at 20 to 25 fps (12 to 14 before) with the GPU at about
+20 ms a frame and no waits left in `vk_eng_present`. The wait had moved: `vk_present_window`
+31 ms a frame. The frame before was shown after this frame's batch had been submitted, so its
+copy into the window queued behind the whole batch.
+
+- The frame before is now shown before this frame's batch is submitted.
+- Next: GPU cost of some fragment programs. In the menu's 3D background 12 draws into 1120x584
+  take 25 ms (pipe 5) and 6 draws take 21 ms (pipe 13); in the tutorial two full-screen draws
+  take 3 to 4 ms each. Sound still stops when gameplay starts (58 s into log 31).

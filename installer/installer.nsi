@@ -4,7 +4,7 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 
 !define APP "CellNative"
-!define VERSION "0.6.40"
+!define VERSION "0.6.41"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
 Name "${APP} ${VERSION}"
@@ -14,7 +14,7 @@ InstallDirRegKey HKCU "Software\${APP}" "InstallDir"
 RequestExecutionLevel user
 BrandingText "${APP} ${VERSION}"
 
-VIProductVersion "0.6.40.0"
+VIProductVersion "0.6.41.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} installer - PS3 games to Android apps"
 VIAddVersionKey "FileVersion" "${VERSION}"

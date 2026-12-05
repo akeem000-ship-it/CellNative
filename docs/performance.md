@@ -29,6 +29,7 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | PPU yield back-off | A PPU thread that keeps yielding with nothing to do naps briefly. | `PPU_YIELD_BACKOFF=0` |
 | getenv cache | The runtime reads its debug switches with getenv on hot paths; answers are cached until the environment changes. | `CELLNATIVE_ENV_CACHE=0` |
 | Shader and pipeline caches | Translated shaders and Vulkan pipelines are kept between runs (`.cellnative_shadercache` in the game's save folder). | delete the folder to rebuild |
+| Draw batching | Draws are recorded into one command buffer and submitted together instead of one submit and one wait for the GPU per draw. | `VK_DRAW_BATCH=0` |
 | CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
 | Thread priorities | The game's PPU and SPU threads run slightly above normal priority and the app's helper threads (report, profiler) below. | `CELLNATIVE_PRIO=0` |
 | Display rate hint | With the refresh rate on Automatic, the display is told the frame cap (for example 30), so it picks a refresh rate the cap divides evenly. | set a refresh rate in the game's settings |

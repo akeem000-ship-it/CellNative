@@ -896,10 +896,7 @@ static void start_profiler()
      * the [prof] lines they say what a busy thread is doing, not just where. */
     setenv("PS3_HLE_TOP", "10", 0);
     setenv("PS3_POLLTOP", "10", 0);
-    /* ...and once a second what the sound output is doing: the loudest sample mixed
-     * (0 = the game is sending silence) and the block rate, silence share and underruns. */
-    setenv("AUDIO_PEAK", "1", 0);
-    setenv("AUDIO_RATE", "1", 0);
+
     const char* file = getenv("CELLNATIVE_PROFILE_FILE");
     if (file && *file) {                                   /* mkdir -p of its folder */
         char dir[1024];
@@ -1040,6 +1037,15 @@ int SDL_main(int argc, char** argv)
      * corrected sequence (about three times the throughput). Results are bit-identical:
      * checked on arm64 against the exact reference (test_spu_float_neon / _exact). */
     setenv("SPU_FLOAT_RZ", "1", 0);
+    /* Draws are recorded into one command buffer and submitted together. Unbatched, the
+     * Vulkan backend submits every draw on its own and waits for the GPU each time: cheap
+     * on a desktop card, 1-2 ms a draw on a phone (SSX's home screen: 67 waits and 100 ms
+     * a frame). VK_DRAW_BATCH=0 in Extra settings goes back to one submit per draw. */
+    setenv("VK_DRAW_BATCH", "1", 0);
+    /* Every couple of seconds, what the sound output is doing: which blocks of the game's
+     * audio ring hold sound and the loudest sample mixed (0 = the game sends silence). */
+    setenv("AUDIO_PEAK", "1", 0);
+    setenv("AUDIO_RATE", "1", 0);
     if (argc > 6 && argv[6] && *argv[6]) {
         std::string all = argv[6];
         size_t start = 0;

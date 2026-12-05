@@ -19,19 +19,23 @@ ps3recomp at the commit named in `tools/make_bundle.sh`, apply the patch, and wo
 
 ### 1. Render targets in 16-bit two-channel formats (graphics)
 
-SSX's main menu draws its brightness/glow chain into `G8B8` colour surfaces (pitch = width x 2) and samples
-them back as `X16` textures with a mip chain, including sampling a surface while it is a render target.
-`libs/video/rsx_draw_engine.c` maps every surface format it does not know to RGBA8 and then refuses the
-feedback (`rejected colour feedback ... texture fmtB4 ... color10` in the log), so those draws are dropped.
-Result: a green tint and flashing. Needed: a real two-channel surface format in the engine and backend, and
-the X16 view of it in the fragment program path.
+SSX's main menu computes average brightness (auto exposure) by drawing into `G8B8` colour surfaces
+(pitch = width x 2) and into each mip level of an `X16` texture in turn, sampling the level above.
+`libs/video/rsx_draw_engine.c` maps every surface format it does not know to RGBA8 and has no notion of a
+texture whose mip levels are separate render targets, so the chain reads stale data. The picture is close
+to right without it, but exposure is not. Needed: a real two-channel surface format, the X16 view of it,
+and render-to-mip. A graphics capture of this frame (see docs/sending-a-log.md) shows every pass.
 
-### 2. Many GPU round trips per frame (graphics, performance)
+(Fixed in 0.6.30, to be confirmed on a phone: the green tint on this screen was the colour-grading lookup,
+a 32x32x32 volume texture, sampled as its first slice only. The Vulkan backend had no 3D textures.)
 
-On the same screen the frame takes 125 ms, about 100 of it waiting on the GPU, with the driver nearly idle.
-The suspicion is `vk_submit_and_wait` (readbacks of render targets to guest memory) several times per frame,
-which is cheap on a desktop GPU and costs milliseconds each on a phone's. The `[RSX FPS]` log line now
-prints `syncs=` per frame. Needed: batch or avoid the readbacks.
+### 2. GPU round trips per frame (graphics, performance)
+
+Unbatched, the Vulkan backend submits every draw on its own and waits on a fence: about 1.6 ms a draw on
+an Adreno, 100 ms a frame on SSX's menu. 0.6.30 turns on the backend's draw batching (`VK_DRAW_BATCH=1`),
+which leaves one wait per flush. The `[RSX FPS]` log line prints `syncs=` per frame. Still open: each
+batched draw is its own render pass with a full barrier (costly on a tile-based GPU), and render-target
+readbacks to guest memory still flush. Needed: keep one render pass open across draws to the same targets.
 
 ### 3. No sound (audio)
 

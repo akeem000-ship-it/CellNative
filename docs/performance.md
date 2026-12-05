@@ -98,3 +98,21 @@ Both converts recompile all of the game's code.
 - 0.6.37 still stopped the SPU thread after a compiled job returned: the interpreter carried the
   return on through the job manager's kernel, but when it reached compiled code again the hand-back
   was treated as the end of the run (`stopped pc=0x3FA80`). It is now a transfer to that code.
+
+## 0.6.39
+
+State after 0.6.38 on SSX (Fold8, log 29): the game reaches the tutorial with 105 of 354 job
+programs running compiled, and the CPU is no longer the limit (about 1.5 cores in total during
+play). The frame rate is still 6 to 10 fps because the GPU takes 65 to 105 ms a frame, nearly all
+of it in the ten passes drawn into 1120x584.
+
+- `[RSX gpu]` now names each draw pass of the frame (`pass 6 into 1120x584 70 ms 1 draws 0k verts
+  pipe 108`) instead of adding passes of one size together, to find which pass that is.
+- spu_lifter `--reloc`: `bra`/`brasl` are dispatched at run time to the address they name. They
+  were resolved as if the target moved with the code.
+- `SPU_MODULES_SKIP=<name>[,<name>]` leaves job programs whose name starts with one of these
+  interpreted. In log 29 the sound stopped about 48 s in; `SPU_MODULES_SKIP=spu` (the EAAudioCore
+  plug-ins) tests whether a compiled plug-in is the reason.
+- A branch into local store that is not code (log 29: SPU thread stopped at 0x030F8 after 330 s)
+  now logs the last dispatched addresses, local store around pc/lr/sp and which compiled code
+  owns which range. Cause not yet known.

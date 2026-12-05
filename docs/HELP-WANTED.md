@@ -48,19 +48,21 @@ wakes and mixes nothing". Code: `libs/audio/cellAudio.c`, `runtime/syscalls/sys_
 
 ### 4. SPU jobs run in the interpreter (CPU)
 
-With CPU profile on, 40 to 55% of all samples in SSX are `spu_step`, `spu_lifted_lookup` and
-`spu_interp_run_until`: the six SPU threads run EA's job kernel compiled, but the jobs it loads at run
-time have no compiled form and are interpreted. 0.6.31 makes each interpreted step cheaper (remembered
-misses) and prints `[spu-interp]` every 10 s: the local-store pages and entry points being interpreted.
-Needed: find those job programs at convert time (they are data in the game's files, not SPU ELFs) and
-lift them, registered as overlays. Code: `runtime/spu/spu_interp.c`, `runtime/spu/spu_channels.c`
-(overlay registration), the SPU lifter in `tools/`.
+With CPU profile on, most samples in SSX are the SPU interpreter: the six SPU threads run EA's job kernel
+compiled (relocated to the top of local store), but the jobs it loads at run time have no compiled form.
+`SPU_INTERP_STATS=10` prints where: local store 0x000F8 to 0x3800 and around 0xB000, entries 0xF8 and
+0x148. The video decoder (VP6 movies) and, it seems, level loading run there. 0.6.32 removed a shared
+write per interpreted instruction that made the six threads fight over one cache line (2 threads: 43 to
+250 M instructions/s on a test machine) and asks the registry for a rejoin only after a branch.
+Needed: record the job programs as the game loads them (`SPU_DUMP_OVL` is the starting point), lift them
+at the next convert, and register them as overlays. Code: `runtime/spu/spu_interp.c`,
+`runtime/spu/spu_channels.c` (overlay registration), the SPU lifter in `tools/`.
 
 ### 4b. A game thread that never rests (CPU)
 
 SSX's "DLC" thread uses a whole core from boot on. It opens `/dev_hdd0/game/<id>/USRDIR` once and then
-calls `cellFsReaddir` without pause. 0.6.31 logs what the first calls return and slows a caller that keeps
-asking after the end. Still unknown: why the game keeps asking (what a real console answers differently).
+calls `cellFsReaddir` without pause. Since 0.6.31 a caller that keeps asking after the end is slowed (about 240 calls a second, no visible
+CPU). The directory is empty apart from `.` and `..`. Still unknown: why the game keeps asking.
 Code: `runtime/ppu/ppu_fs.cpp`.
 
 ### 5. Missing system functions

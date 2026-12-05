@@ -442,6 +442,24 @@ static void adpf_set_threads(const std::vector<int32_t>& tids)
 extern "C" __attribute__((visibility("default")))
 void ps3recomp_vk_frame_work(long long work_ns, long long target_ns)
 {
+    /* Called on the thread that submits to the GPU and waits for it. That thread is not a
+     * game thread by name, so it was left at normal priority below six busy SPU threads,
+     * and every wake-up from a GPU wait queued behind them. Once: name it and put it above
+     * them. CELLNATIVE_PRIO=0 leaves it alone. */
+    static thread_local bool s_render_prio;
+    if (!s_render_prio) {
+        s_render_prio = true;
+        const char* e = getenv("CELLNATIVE_PRIO");
+        if (!(e && e[0] == '0')) {
+            char old_name[32] = "";
+            prctl(PR_GET_NAME, old_name, 0, 0, 0);
+            const int rc = setpriority(PRIO_PROCESS, (id_t)gettid(), -10);
+            if (strncmp(old_name, "ppu ", 4) != 0 && strncmp(old_name, "spu", 3) != 0)
+                prctl(PR_SET_NAME, "rsx render", 0, 0, 0);
+            fprintf(stderr, "[cellnative] render thread '%s' (tid %d): priority raised above the game's threads%s\n",
+                    old_name, (int)gettid(), rc == 0 ? "" : " -- refused by the system");
+        }
+    }
     if (s_adpf.off || !s_adpf.session || work_ns <= 0) return;
     if (work_ns > 2000000000LL) return;              /* a load stall, not a frame */
     const int64_t target = target_ns > 0 ? target_ns : kAdpfDefaultTarget;
@@ -896,7 +914,6 @@ static void start_profiler()
      * the [prof] lines they say what a busy thread is doing, not just where. */
     setenv("PS3_HLE_TOP", "10", 0);
     setenv("PS3_POLLTOP", "10", 0);
-    setenv("SPU_INTERP_STATS", "10", 0);   /* which SPU code runs in the interpreter (nothing compiled for it) */
 
     const char* file = getenv("CELLNATIVE_PROFILE_FILE");
     if (file && *file) {                                   /* mkdir -p of its folder */

@@ -2468,6 +2468,60 @@ index 077a1b9..953a164 100644
  
  /* yz_lockstep_tick now has its real body in spu_lockstep.c (milestone 2). */
  
+diff --git a/runtime/spu/spu_interp.c b/runtime/spu/spu_interp.c
+index 1d37e05..889c2e3 100644
+--- a/runtime/spu/spu_interp.c
++++ b/runtime/spu/spu_interp.c
+@@ -472,6 +472,9 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+     static int _g1=-1; if(_g1<0){const char*e=getenv("YDKJ_CRI_GATE1TRACE");_g1=e?atoi(e):0;}
+     static int _g1in=0;
+     uint32_t ring[64]; int rc=0, rn=0;
++    static int rejoin_every = -1;
++    if (rejoin_every < 0) { const char* e = getenv("SPU_INTERP_REJOIN_EVERY"); rejoin_every = e && *e == '1'; }
++    uint32_t seq_pc = 0xFFFFFFFFu;      /* where a plain fall-through from the last step lands */
+     for (;;) {
+         /* Match the lifted path: only synthetic HLE tasks may bypass the
+          * resident policy. Real tasksets also store 0xA70 in their API table.
+@@ -493,8 +496,17 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+          * un-lifted image (e.g. a title's raw SPU jobs) must never rejoin
+          * another image's functions that happen to share an LS address. */
+         /* ponytail: pc-only match; a recursive call through the same site would stop early -- compare r1 too if one shows up. */
+-        if (ctx->image_id >= 0 && ((stop_lsa && ctx->pc == stop_lsa) || spu_lifted_lookup(ctx, ctx->pc))) { g_spu_interp_steps = steps; g_spu_interp_last_pc = ctx->pc; return ctx->pc; }  /* rejoin fast path */
+-        g_spu_interp_last_pc = ctx->pc;
++        /* The registry is asked only where control can ARRIVE: at entry and after a step
++         * that did not simply fall through to the next instruction. A lifted function is
++         * entered by a branch, so the question inside straight-line code has one answer,
++         * no, and it was most of the cost of an interpreted instruction. Falling through
++         * into a lifted entry is still correct, just interpreted until the next branch
++         * (SPU_INTERP_REJOIN_EVERY=1: ask before every instruction, as before). */
++        if (ctx->image_id >= 0 && ((stop_lsa && ctx->pc == stop_lsa) ||
++                                   ((ctx->pc != seq_pc || rejoin_every) && spu_lifted_lookup(ctx, ctx->pc)))) {
++            g_spu_interp_steps = steps; g_spu_interp_last_pc = ctx->pc; return ctx->pc;   /* rejoin fast path */
++        }
++        seq_pc = (ctx->pc + 4) & 0x3FFFC;
+         if (_g1>0) {
+             int inr = (ctx->pc >= 0x26E80u && ctx->pc < 0x26F14u);
+             if (inr) { _g1in = 1; }
+@@ -525,7 +537,7 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+             fprintf(stderr,"[spu-trace] LS ctx: RUN=%08X READY=%08X PEND=%08X ENA=%08X SIG=%08X WAIT=%08X | 2790=%08X 2794=%08X 27D8=%08X 2FB0=%08X\n",
+                 LB(0x2700),LB(0x2710),LB(0x2720),LB(0x2730),LB(0x2740),LB(0x2750),LB(0x2790),LB(0x2794),LB(0x27D8),LB(0x2FB0));
+             #undef LB
+-            fflush(stderr); _tr--; g_spu_interp_steps=steps; return 0x2000u;
++            fflush(stderr); _tr--; g_spu_interp_steps=steps; g_spu_interp_last_pc = ctx->pc; return 0x2000u;
+         }
+         if (spu_step(ctx)) {
+             /* stop 0x110 = SYS_SPU_THREAD_STOP_RECEIVE_EVENT. The worker writes
+@@ -547,7 +559,9 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+                 ctx->status = SPU_STATUS_RUNNING;
+                 continue;
+             }
+-            g_spu_interp_steps = steps;
++            /* Both are shared by every SPU thread and were written once per instruction:
++             * six interpreting threads spent their time passing that cache line around. */
++            g_spu_interp_steps = steps; g_spu_interp_last_pc = ctx->pc;
+             if (_tr>0) { fprintf(stderr,"[spu-trace] halt stop=0x%X pc=0x%05X after %llu steps; last %d PCs:",
+                     ctx->stop_code, ctx->pc, (unsigned long long)steps, rn);
+                 for(int k=rn;k>0;k--) fprintf(stderr," %05X", ring[(rc-k)&63]);
 diff --git a/runtime/spu/tests/spu_interp_diff_test.c b/runtime/spu/tests/spu_interp_diff_test.c
 index 3e86c0e..258773e 100644
 --- a/runtime/spu/tests/spu_interp_diff_test.c

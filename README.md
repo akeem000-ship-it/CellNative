@@ -32,7 +32,7 @@ The idea is the same as Peanuts Native for Switch games. CellNative is built on 
 
 ## Using it
 
-**Download:** [CellNative-Setup-0.6.31.exe](releases/CellNative-Setup-0.6.31.exe) (Windows, 25 MB). Open the link and press the download button. This is an early test build; the installer is not code-signed, so Windows SmartScreen will ask before running it. Checksum in [releases/README.md](releases/README.md).
+**Download:** [CellNative-Setup-0.6.32.exe](releases/CellNative-Setup-0.6.32.exe) (Windows, 25 MB). Open the link and press the download button. This is an early test build; the installer is not code-signed, so Windows SmartScreen will ask before running it. Checksum in [releases/README.md](releases/README.md).
 
 The Windows installer sets up everything else on first run: the Android NDK and SDK tools, a Java runtime,
 CMake and Ninja.

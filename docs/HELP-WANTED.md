@@ -35,7 +35,9 @@ Draw batching (0.6.30) took SSX's menus from 67 waits a frame to about 3. What r
 `[RSX wait]` log line: on the first event's load screen, 3 waits of 25 ms each where the game samples its
 depth buffer as an A8R8G8B8 texture (the engine read it back through guest memory), and during videos one
 wait per colour snapshot. 0.6.33 does the depth read on the GPU (`depth_as_color` in the Vulkan backend)
-and records snapshots into the batch. To be confirmed on a phone. Still open: each batched draw is its own
+and records snapshots into the batch: confirmed on a phone, those waits are gone. What that exposed, fixed in
+0.6.34 and to be confirmed: every texture view released mid-batch flushed the batch to be destroyed (2 to 3
+waits of 12 to 16 ms a frame); they are now destroyed after the batch. Still open: each batched draw is its own
 render pass with a full barrier. A `[rsx engine] depth read through guest memory` log line names any read
 the fast path does not cover. Code: `libs/video/rsx_vulkan_backend.c`.
 

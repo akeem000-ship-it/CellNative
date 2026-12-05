@@ -33,7 +33,7 @@ import urllib.request
 import zipfile
 
 APP_NAME = "CellNative"
-APP_VERSION = "0.6.35"
+APP_VERSION = "0.6.36"
 PACKAGE_PREFIX = "org.cellnative.game."
 
 # Where CellNative's own files are: next to this script, or inside the .exe.
@@ -1355,7 +1355,65 @@ def phone_cpu(tc, rep):
 PGO_USE_FLAGS = "-Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-profile-instr-missing"
 
 
-def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False, pgo=("off", None), cpu=None):
+def spu_job_programs(tc, elf, work, jobs, log, rep):
+    """The game's raw SPU job programs, translated (tools/spu_raw_modules.py). A job manager
+    copies these into its helper threads while the game runs; nothing finds them as SPU
+    programs, so without this every one is interpreted. Returns the folder, or None when
+    there are none or the step failed (the game then runs them interpreted, as before)."""
+    tools = os.path.join(tc.ps3recomp, "tools")
+    tool = os.path.join(tools, "spu_raw_modules.py")
+    if not os.path.exists(tool):
+        return None
+    out = os.path.join(work, "spu_modules")
+    key = hashlib.sha256()
+    key.update(sha256(elf).encode())
+    for name in ("spu_raw_modules.py", "spu_lifter.py", "find_spu_functions.py", "spu_disasm.py"):
+        with open(os.path.join(tools, name), "rb") as f:
+            key.update(hashlib.sha256(f.read()).digest())
+    stamp_path = os.path.join(work, "spu_modules.stamp")
+    stamp = key.hexdigest()
+    listing = os.path.join(out, "modules.json")
+
+    def count():
+        try:
+            with open(listing) as f:
+                return len(json.load(f).get("modules", []))
+        except (OSError, ValueError):
+            return -1
+
+    if os.path.exists(stamp_path) and open(stamp_path).read() == stamp and count() >= 0:
+        n = count()
+        if n:
+            rep.log(f"Reusing the earlier translation of {n} SPU job programs.")
+        return out if n else None
+    rep.stage("Translating the game's SPU job programs")
+    if os.path.exists(stamp_path):
+        os.remove(stamp_path)
+    shutil.rmtree(out, ignore_errors=True)
+    t0 = time.time()
+
+    def on_line(line):
+        m = re.search(r"translated (\d+)/(\d+) job programs", line)
+        if m:
+            done, n = int(m.group(1)), int(m.group(2))
+            rep.progress(0.12 + 0.02 * done / max(1, n),
+                         f"job programs: {done} of {n}, {human_time(time.time() - t0)} so far")
+        elif line.startswith("SPU job programs:"):
+            rep.log("  " + line.strip())
+
+    try:
+        run([tc.python(), tool, "--input", elf, "--out", out, "--jobs", str(jobs)], rep, log=log, on_line=on_line)
+    except CellNativeError:
+        rep.log("The SPU job programs could not be translated; the game will interpret them (slower).")
+        shutil.rmtree(out, ignore_errors=True)
+        return None
+    with open(stamp_path, "w") as f:
+        f.write(stamp)
+    return out if count() > 0 else None
+
+
+def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False, pgo=("off", None), cpu=None,
+              spu_modules=None):
     proj = make_project(tc, work, max_opt)
     build = os.path.join(work, "build-android")
     cfg = [tc.cmake(), "-S", proj, "-B", build, "-G", "Ninja",
@@ -1381,6 +1439,8 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False,
     cfg += [f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_SHARED_LINKER_FLAGS={link}"]
     cfg += (["-DPORT_ENABLE_SPU=ON", "-DPORT_SPU_INPUTS=" + ";".join(fwd(s) for s in spu_inputs)]
             if spu_inputs else ["-DPORT_ENABLE_SPU=OFF", "-DPORT_SPU_INPUTS="])
+    # Always passed (empty when there are none) so a cached value from an earlier build goes.
+    cfg += ["-DCELLNATIVE_SPU_MODULES=" + (fwd(spu_modules) if spu_modules and spu_inputs else "")]
     # Keep the build folder (and every compiled file in it) unless it moved or the tools moved:
     # Ninja itself recompiles only what a changed setting or file affects, so a second Convert,
     # or one after a CellNative update, carries on instead of starting over.
@@ -1797,8 +1857,11 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     try:
         if no_spu or spu_known_bad:
             raise CellNativeError("no SPU")
-        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt, pgo, cpu)
+        modules = spu_job_programs(tc, info["elf"], work, jobs, log, rep)
+        build = configure(tc, work, recomp, [info["elf"]], log, rep, build_type, max_opt, pgo, cpu,
+                          spu_modules=modules)
         stats["spu"] = True
+        stats["spu_job_programs"] = bool(modules)
     except CellNativeError:
         if not no_spu and not spu_known_bad:
             rep.log("The SPU programs could not be prepared; trying again without them "

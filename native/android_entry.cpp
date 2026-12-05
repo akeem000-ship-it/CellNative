@@ -480,6 +480,9 @@ void ps3recomp_vk_frame_work(long long work_ns, long long target_ns)
  * frame; game threads far below while the frame rate is low mean they are waiting on
  * each other. Reads /proc, which costs well under a millisecond. CELLNATIVE_CPU=0 turns
  * it off. */
+/* The runtime's count of the game's SPU job programs (weak: older runtimes lack it). */
+extern "C" __attribute__((weak)) void spu_module_stats(unsigned* registered, unsigned* seen, unsigned long long* claims);
+
 static void* cpu_report_thread(void* arg)
 {
     prctl(PR_SET_NAME, "cn cpu report", 0, 0, 0);
@@ -560,6 +563,18 @@ static void* cpu_report_thread(void* arg)
             line += item;
         }
         printf("[cpu] total %.0f%% of one core: %s\n", total, line.c_str());
+        /* Job programs: how many of the game's translated ones have been seen running
+         * compiled so far (said when the number changes). */
+        if (spu_module_stats) {
+            static unsigned said_seen = ~0u;
+            unsigned reg = 0, seen = 0; unsigned long long claims = 0;
+            spu_module_stats(&reg, &seen, &claims);
+            if (reg && seen != said_seen) {
+                said_seen = seen;
+                printf("[spu-module] %u of %u job programs have run as compiled code (%llu loads recognised)\n",
+                       seen, reg, claims);
+            }
+        }
         fflush(stdout);
     }
     return NULL;
@@ -914,6 +929,8 @@ static void start_profiler()
      * the [prof] lines they say what a busy thread is doing, not just where. */
     setenv("PS3_HLE_TOP", "10", 0);
     setenv("PS3_POLLTOP", "10", 0);
+    setenv("PS3RECOMP_VK_GPU_TIME", "1", 0);        /* [RSX gpu]: what the GPU's time goes on */
+    setenv("PS3RECOMP_RSX_TARGET_CHURN", "1", 0);   /* render targets remade while playing */
 
     const char* file = getenv("CELLNATIVE_PROFILE_FILE");
     if (file && *file) {                                   /* mkdir -p of its folder */

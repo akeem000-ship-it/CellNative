@@ -47,4 +47,21 @@ function(cellnative_game_target name)
     else()
         add_executable(${name} ${ARGN})
     endif()
+    # The game's raw SPU job programs, translated by the converter (spu_raw_modules.py)
+    # before this configure: one C file per program and their registration. Built like the
+    # template builds the lifted SPU images (its own include path and -O2).
+    if(CELLNATIVE_SPU_MODULES AND EXISTS "${CELLNATIVE_SPU_MODULES}/sources.cmake")
+        include("${CELLNATIVE_SPU_MODULES}/sources.cmake")
+        if(SPU_MODULE_SOURCES)
+            # (spu_dispatch_mt.c, which these call into, is already in the target: the
+            # converter passes this folder only together with the title's SPU images.)
+            target_sources(${name} PRIVATE ${SPU_MODULE_SOURCES})
+            set_source_files_properties(${SPU_MODULE_SOURCES} PROPERTIES
+                INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
+                COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT
+                COMPILE_OPTIONS "-O2;-w")
+            list(LENGTH SPU_MODULE_SOURCES _n)
+            message(STATUS "CellNative: ${_n} SPU job program file(s)")
+        endif()
+    endif()
 endfunction()

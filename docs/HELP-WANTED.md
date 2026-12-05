@@ -59,15 +59,21 @@ wakes and mixes nothing". Code: `libs/audio/cellAudio.c`, `runtime/syscalls/sys_
 
 ### 4. SPU jobs run in the interpreter (CPU)
 
-With CPU profile on, most samples in SSX are the SPU interpreter: the six SPU threads run EA's job kernel
-compiled (relocated to the top of local store), but the jobs it loads at run time have no compiled form.
-`SPU_INTERP_STATS=10` prints where: local store 0x000F8 to 0x3800 and around 0xB000, entries 0xF8 and
-0x148. The video decoder (VP6 movies) and, it seems, level loading run there. 0.6.32 removed a shared
-write per interpreted instruction that made the six threads fight over one cache line (2 threads: 43 to
-250 M instructions/s on a test machine) and asks the registry for a rejoin only after a branch.
-Needed: record the job programs as the game loads them (`SPU_DUMP_OVL` is the starting point), lift them
-at the next convert, and register them as overlays. Code: `runtime/spu/spu_interp.c`,
-`runtime/spu/spu_channels.c` (overlay registration), the SPU lifter in `tools/`.
+SSX's six SPU threads run EA's job manager. Its programs are not SPU ELFs: the executable holds 354 raw
+job modules (5 MB of code: audio decoders and mixer, asset decompression, physics, animation, skinning),
+each with a 0x30-byte header ending in the word 0x55011055, plus a small program the manager's ELF loads
+at address 0. Until 0.6.35 all of it was interpreted, about half of all CPU samples in gameplay, and the
+game's render thread spun waiting for the results.
+
+0.6.36: `tools/spu_raw_modules.py` finds and lifts them at convert time (`--reloc` for the modules), and
+the runtime claims a module by content: at the first arrival at an unknown address it looks the 16 bytes
+there up among every module's function starts, and if all of that module's lifted code is in local store
+at the implied base, byte for byte, the module is resident there (`spu_module_register`,
+`runtime/spu/spu_channels.c`). Tested here: the claim logic with synthetic modules, and 366 leaf functions
+of 14 real modules run lifted and interpreted from the same state with identical results. Not yet run on
+a phone. The log says `[spu-module] <name>: compiled code in use` the first time each is seen, and
+`... differs at +0x...` when a module's bytes in local store are not the ones lifted (a loader that
+patches code would show up that way).
 
 ### 4b. A game thread that never rests (CPU)
 

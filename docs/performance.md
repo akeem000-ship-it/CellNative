@@ -37,6 +37,8 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | Batched colour snapshots | The copy a draw needs when it samples the target it draws into joins the draw batch instead of being a submission and a wait of its own. | `VK_SNAPSHOT_BATCH=0` |
 | Deferred destroy | An image or view released while the open draw batch still uses it is destroyed after that batch is submitted, instead of submitting the batch (and waiting for the GPU) to destroy it at once. | `VK_DEFER_DESTROY=0` |
 | Shared render passes | Consecutive batched draws into the same targets stay in one render pass instead of one pass (a load and a store of the whole target on a tile-based GPU) per draw. | `VK_PASS_MERGE=0` |
+| SPU job programs | The converter finds the raw SPU job programs in the game's executable (EA job modules, and the program an SPU ELF's loader puts at address 0), translates them, and the runtime uses the compiled code wherever local store holds exactly those bytes. Without it they are interpreted. | `SPU_MODULES=0` |
+| GPU timing | With CPU profile on, the `[RSX gpu]` line: GPU time per frame by kind of work and target size (timestamp queries). | `PS3RECOMP_VK_GPU_TIME=0` |
 | CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
 | Thread priorities | The game's PPU and SPU threads run slightly above normal priority and the app's helper threads (report, profiler) below. | `CELLNATIVE_PRIO=0` |
 | Display rate hint | With the refresh rate on Automatic, the display is told the frame cap (for example 30), so it picks a refresh rate the cap divides evenly. | set a refresh rate in the game's settings |

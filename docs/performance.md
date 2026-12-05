@@ -33,6 +33,8 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | SPU dispatch cache, misses | "Nothing compiled at this address" is remembered like a hit. The interpreter asks before every instruction of a job nothing was compiled for. | `SPU_DISPATCH_CACHE_MISSES=0` |
 | Directory polling | A game thread that keeps calling `cellFsReaddir` after the end of a directory (free on a console, a whole core here) is slowed to a few hundred calls a second. | `PS3RECOMP_READDIR_NAP=0` |
 | GPU wait report | The `[RSX wait]` line: when waits pass 8 ms a frame, which renderer function waited, how often and for how long. | `PS3RECOMP_VK_WAIT_SITES=0` (`=1` always) |
+| Depth read as colour | A depth buffer sampled as an A8R8G8B8 texture (shadow maps, depth effects) is converted on the GPU in command order, instead of a wait, a read-back to guest memory, a decode and an upload per read. | `VK_DEPTH_AS_COLOR=0` |
+| Batched colour snapshots | The copy a draw needs when it samples the target it draws into joins the draw batch instead of being a submission and a wait of its own. | `VK_SNAPSHOT_BATCH=0` |
 | CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
 | Thread priorities | The game's PPU and SPU threads run slightly above normal priority and the app's helper threads (report, profiler) below. | `CELLNATIVE_PRIO=0` |
 | Display rate hint | With the refresh rate on Automatic, the display is told the frame cap (for example 30), so it picks a refresh rate the cap divides evenly. | set a refresh rate in the game's settings |

@@ -31,16 +31,22 @@ a 32x32x32 volume texture, sampled as its first slice only. The Vulkan backend h
 
 ### 2. GPU wait per frame (graphics, performance)
 
-Draw batching (on since 0.6.30) took SSX's menus from 67 waits a frame to about 3 and back to 30 fps.
-The first event's load screen still spends 70 to 100 ms a frame waiting, in only 7 to 10 waits of about
-10 ms each, for a frame of 48 draws. 0.6.31 adds a `[RSX wait]` log line naming the renderer function
-behind each wait. Known costs: each batched draw is its own render pass with a full barrier (expensive on
-a tile-based GPU), and render-target readbacks to guest memory flush. Code: `libs/video/rsx_vulkan_backend.c`.
+Draw batching (0.6.30) took SSX's menus from 67 waits a frame to about 3. What remained, by the
+`[RSX wait]` log line: on the first event's load screen, 3 waits of 25 ms each where the game samples its
+depth buffer as an A8R8G8B8 texture (the engine read it back through guest memory), and during videos one
+wait per colour snapshot. 0.6.33 does the depth read on the GPU (`depth_as_color` in the Vulkan backend)
+and records snapshots into the batch. To be confirmed on a phone. Still open: each batched draw is its own
+render pass with a full barrier. A `[rsx engine] depth read through guest memory` log line names any read
+the fast path does not cover. Code: `libs/video/rsx_vulkan_backend.c`.
+
+The Vulkan backend can be tested without a phone: build ps3recomp on Linux with
+`-DPS3RECOMP_RSX_VULKAN=ON -DPS3RECOMP_BUILD_TESTS=ON` and run `test_vulkan_engine_paths` on Mesa's
+lavapipe (`mesa-vulkan-drivers`), with `VK_DRAW_BATCH=0` and `=1`, and under the Khronos validation layer.
 
 ### 3. No sound (audio)
 
 `cellAudioInit`, `cellAudioPortOpen` (8 channels) and `cellAudioPortStart` succeed and the mixing thread
-runs, but every block the game hands over is silence (`[audio-peak] ... 0.0000`, `[audio-ring]` all dots).
+runs, and since 0.6.32 sound is heard, in bursts: about 40 of 200 seconds have non-zero `[audio-peak]`.
 The game's own mixer thread ("EAAudioCore Dac") waits for one event per block on a queue it registers
 with `cellAudioSetNotifyEventQueue`. 0.6.31 counts those events in the `[audio-ring]` line (taken,
 refused because the queue is full, no queue), which separates "the game's thread never wakes" from "it

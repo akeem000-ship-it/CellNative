@@ -37,8 +37,11 @@ depth buffer as an A8R8G8B8 texture (the engine read it back through guest memor
 wait per colour snapshot. 0.6.33 does the depth read on the GPU (`depth_as_color` in the Vulkan backend)
 and records snapshots into the batch: confirmed on a phone, those waits are gone. What that exposed, fixed in
 0.6.34 and to be confirmed: every texture view released mid-batch flushed the batch to be destroyed (2 to 3
-waits of 12 to 16 ms a frame); they are now destroyed after the batch. Still open: each batched draw is its own
-render pass with a full barrier. A `[rsx engine] depth read through guest memory` log line names any read
+waits of 12 to 16 ms a frame); they are now destroyed after the batch. First gameplay (0.6.34, SSX tutorial, 129 draws a frame, 11 fps): the present waited 20 to 30 ms for
+the GPU, each draw being its own render pass, and the engine's 64-entry table of colour targets was full
+within one frame. 0.6.35 keeps consecutive draws into the same targets in one pass and builds the engine
+with 256 colour and 128 depth targets. To be confirmed on a phone. Still open: a `DEPTH24_D8` read of the
+1024x3072 shadow map goes through guest memory once a frame (the log line says why). A `[rsx engine] depth read through guest memory` log line names any read
 the fast path does not cover. Code: `libs/video/rsx_vulkan_backend.c`.
 
 The Vulkan backend can be tested without a phone: build ps3recomp on Linux with

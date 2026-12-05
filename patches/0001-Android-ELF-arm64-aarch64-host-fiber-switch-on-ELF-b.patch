@@ -3478,7 +3478,7 @@ index 0000000..6eda4be
 +if __name__ == "__main__":
 +    raise SystemExit(main())
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9..df5e3b0 100644
+index 6a6d9d9..6fe5e90 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
 @@ -107,6 +107,7 @@ typedef struct ppu_context {
@@ -3703,40 +3703,93 @@ index 6a6d9d9..df5e3b0 100644
          print(f"  {changed} of {len(written)} source files changed", flush=True)
          return written
  
-@@ -5018,6 +5141,40 @@ def _parallel_lift(lifter, func_bounds, segs, big_endian, jobs):
+@@ -5018,6 +5141,93 @@ def _parallel_lift(lifter, func_bounds, segs, big_endian, jobs):
                  body_lines=body, calls=calls, fallthrough_to=ft))
  
  
 +def _find_host_idioms(lifter, seg_blobs, big_endian, args) -> None:
 +    """--host-idioms: classify candidate functions by running them (ppu_idioms) and record the
-+    matches on the lifter, which emits their fast paths. Writes host_idioms.json for the log."""
++    matches on the lifter, which emits their fast paths. The verdicts depend only on the code
++    and on ppu_idioms.py, so they are kept in <output>/host_idioms.cache.json and a later lift
++    of the same program reuses them. Prints progress, and gives up on what is left after
++    PS3RECOMP_IDIOM_SECONDS (default 240): an unclassified function just keeps its translated
++    body. Writes host_idioms.json for the log."""
 +    if not getattr(args, "host_idioms", False) or not big_endian:
 +        return
++    import hashlib
 +    import ppu_idioms
 +    t0 = time.time()
++    h = hashlib.sha256()
++    with open(ppu_idioms.__file__, "rb") as f:
++        h.update(f.read())
++    for seg_base, blob in seg_blobs:
++        h.update(seg_base.to_bytes(8, "little"))
++        h.update(blob)
++    for fn in lifter.functions:
++        h.update(fn.start_addr.to_bytes(4, "little") + fn.end_addr.to_bytes(4, "little"))
++    key = h.hexdigest()
++    cache_path = os.path.join(args.output, "host_idioms.cache.json")
 +    found: dict[int, str] = {}
 +    tested = 0
-+    for seg_base, blob in seg_blobs:
-+        funcs = [(f.start_addr, f.end_addr) for f in lifter.functions
-+                 if seg_base <= f.start_addr and f.end_addr <= seg_base + len(blob)
-+                 and f.start_addr not in lifter.hle_stub_nids]
-+        # (A candidate that can run off its end is rejected when it does: no filter needed.)
-+        cands = list(ppu_idioms.candidates(blob, seg_base, funcs))
-+        tested += len(cands)
-+        for start, end in cands:
-+            kind = ppu_idioms.classify(blob[start - seg_base:end - seg_base], start, start)
++    cached = None
++    try:
++        with open(cache_path) as f:
++            c = json.load(f)
++        if c.get("key") == key and c.get("complete"):
++            cached = {int(a, 16): k for a, k in c["found"].items()}
++    except (OSError, ValueError, KeyError):
++        pass
++    complete = True
++    if cached is not None:
++        found = cached
++        print(f"Host idioms: {len(found)} recognised (kept from the last translation of this program)", flush=True)
++    else:
++        try:
++            budget = float(os.environ.get("PS3RECOMP_IDIOM_SECONDS", "240"))
++        except ValueError:
++            budget = 240.0
++        work = []
++        for seg_base, blob in seg_blobs:
++            funcs = [(f.start_addr, f.end_addr) for f in lifter.functions
++                     if seg_base <= f.start_addr and f.end_addr <= seg_base + len(blob)
++                     and f.start_addr not in lifter.hle_stub_nids]
++            # (A candidate that can run off its end is rejected when it does: no filter needed.)
++            work += [(seg_base, blob, s, e) for s, e in ppu_idioms.candidates(blob, seg_base, funcs)]
++        print(f"Host idioms: running {len(work)} small loop functions to find the game's own "
++              f"memcpy/memset/strlen/memcmp...", flush=True)
++        last = t0
++        for i, (seg_base, blob, start, end) in enumerate(work):
++            now = time.time()
++            if now - t0 > budget:
++                complete = False
++                print(f"Host idioms: stopped after {budget:.0f} s with {len(work) - i} functions unchecked "
++                      f"(they keep their translated code)", flush=True)
++                break
++            if now - last >= 15:
++                last = now
++                print(f"Host idioms: {i} of {len(work)} checked, {len(found)} recognised", flush=True)
++            try:
++                kind = ppu_idioms.classify(blob[start - seg_base:end - seg_base], start, start)
++            except Exception:                         # anything unexpected: not an idiom
++                kind = None
++            tested += 1
 +            if kind:
 +                found[start] = kind
 +    lifter.host_idioms = found
 +    counts: dict[str, int] = {}
 +    for k in found.values():
 +        counts[k] = counts.get(k, 0) + 1
-+    print(f"Host idioms: {len(found)} of {tested} candidate functions recognised by behaviour"
-+          + (" (" + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) + ")" if found else "")
-+          + f" in {time.time() - t0:.0f} s", flush=True)
++    if cached is None:
++        print(f"Host idioms: {len(found)} of {tested} candidate functions recognised by behaviour"
++              + (" (" + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())) + ")" if found else "")
++              + f" in {time.time() - t0:.0f} s", flush=True)
 +    try:
 +        with open(os.path.join(args.output, "host_idioms.json"), "w") as f:
 +            json.dump({f"0x{a:08X}": k for a, k in sorted(found.items())}, f, indent=1)
++        if cached is None:
++            with open(cache_path, "w") as f:
++                json.dump({"key": key, "complete": complete,
++                           "found": {f"0x{a:08X}": k for a, k in sorted(found.items())}}, f)
 +    except OSError:
 +        pass
 +
@@ -3744,7 +3797,7 @@ index 6a6d9d9..df5e3b0 100644
  def main() -> None:
      parser = argparse.ArgumentParser(description="PPU to C lifter for PS3 recompilation")
      parser.add_argument("input", help="Input ELF or raw binary")
-@@ -5046,6 +5203,11 @@ def main() -> None:
+@@ -5046,6 +5256,11 @@ def main() -> None:
                               "units: GCC needs about 2 GB at -O1 for 240k lines, "
                               "so a host short on memory wants ~150000. With "
                               "--chunks, only the threshold for a warning.")
@@ -3756,7 +3809,7 @@ index 6a6d9d9..df5e3b0 100644
      parser.add_argument("--chunks", type=int, default=0,
                          help="Split the source into this many files cut by guest "
                               "code bytes, plus <source>_table for the function "
-@@ -5075,6 +5237,9 @@ def main() -> None:
+@@ -5075,6 +5290,9 @@ def main() -> None:
                               "PS3RECOMP_PPU_RESV_OPEN_COUNT=1 can skip "
                               "reservation-break scans. Output is unchanged "
                               "without it")
@@ -3766,7 +3819,7 @@ index 6a6d9d9..df5e3b0 100644
      parser.add_argument("--weak", action="store_true",
                          help="Emit lifted function definitions as weak symbols "
                               "so a port's idiomatic overrides (strong symbols "
-@@ -5656,6 +5821,7 @@ def main() -> None:
+@@ -5656,6 +5874,7 @@ def main() -> None:
  
      import glob as _glob
      base = args.source_name[:-2] if args.source_name.endswith(".c") else args.source_name
@@ -3774,7 +3827,7 @@ index 6a6d9d9..df5e3b0 100644
      if args.single_file:
          # One ppu_recomp.c (the old layout). Slower to compile for huge images,
          # but some workflows post-process a single file (e.g. flOw's vmx_splice).
-@@ -5667,9 +5833,18 @@ def main() -> None:
+@@ -5667,9 +5886,18 @@ def main() -> None:
          print(f"Wrote {os.path.basename(src_path)}")
      else:
          print("Writing C source (split into chunks)...", flush=True)

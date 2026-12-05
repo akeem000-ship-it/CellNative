@@ -33,7 +33,7 @@ import urllib.request
 import zipfile
 
 APP_NAME = "CellNative"
-APP_VERSION = "0.6.28"
+APP_VERSION = "0.6.29"
 PACKAGE_PREFIX = "org.cellnative.game."
 
 # Where CellNative's own files are: next to this script, or inside the .exe.
@@ -929,7 +929,8 @@ def _same_lift(stamp_path, want):
 
 
 HOT_MAX = 400          # at most this many functions get the extra optimisation
-HOT_SHARE = 0.90       # ... chosen busiest first until they cover this share of the game code's samples
+HOT_SHARE = 0.90
+HOT_KEEP = 0.80       # keep the previous hot list while it covers this share of what a new one would       # ... chosen busiest first until they cover this share of the game code's samples
 
 
 def hot_functions(tc, tid, work, rep):
@@ -984,6 +985,21 @@ def hot_functions(tc, tid, work, rep):
             break
         picked.append(name)
         acc += n
+    # Keep the list the game was last built with while it still covers most of the hot time
+    # (HOT_KEEP of it). Every play session gives a slightly different profile, and a changed list
+    # moves functions between source files: a near-complete recompile of the game for nothing.
+    try:
+        with open(hot_path) as f:
+            kept = [w for w in f.read().split() if w.startswith("func_")]
+    except OSError:
+        kept = []
+    if kept:
+        covered = sum(counts.get(name, 0) for name in kept)
+        if covered >= HOT_KEEP * acc:
+            rep.log(f"CPU profile: keeping the {len(kept)} functions already built with full optimisation "
+                    f"(they cover {100.0 * covered / game:.0f}% of the game code's time; a new list would be "
+                    f"{100.0 * acc / game:.0f}%). Delete {hot_path} to rebuild with a new list.")
+            return hot_path
     with open(hot_path, "w") as f:
         f.write("\n".join(sorted(picked)) + "\n")
     rep.log(f"CPU profile: {len(picked)} busiest game functions ({100.0 * acc / game:.0f}% of the game code's time, "

@@ -2983,7 +2983,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..e096589 100644
+index 623f285..2e40d5b 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,6 +38,9 @@
@@ -3647,7 +3647,7 @@ index 623f285..e096589 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,8 +3416,16 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +3416,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -3666,6 +3666,17 @@ index 623f285..e096589 100644
                static int _n = 0;
                if (PS3_LOG_FIRST(_n, 8))
                    fprintf(stderr, "[spu] img=%d interpreting unlifted LS 0x%05X "
+                           "(runtime-loaded code)\n", ctx->image_id, p);
+               spu_interp_run(ctx, p);
++              /* The interpreter stops when it reaches compiled code. That is a
++               * transfer, not the end of the thread: returning from here without a
++               * continuation ended the SPU thread (0.6.37: "stopped pc=0x3FA80"). */
++              if (ctx->image_id >= 0 && (ctx->status & SPU_STATUS_RUNNING) &&
++                  spu_lifted_lookup(ctx, ctx->pc))
++                  g_spu_trampoline_fn = spu_indirect_branch;
+               return;
+           } }
+         spu_halt(ctx);
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
 index 859aa6b..06924df 100644
 --- a/runtime/spu/spu_context.h
@@ -4867,10 +4878,10 @@ index 0000000..af40e29
 +}
 diff --git a/tests/test_spu_module_claim.c b/tests/test_spu_module_claim.c
 new file mode 100644
-index 0000000..e0b937c
+index 0000000..8c2ec64
 --- /dev/null
 +++ b/tests/test_spu_module_claim.c
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,171 @@
 +/* Job modules claimed by content (spu_module_register, spu_channels.c): a module becomes
 + * resident wherever local store holds exactly the bytes it was lifted from, at the first
 + * arrival at one of its function starts; a different byte, a GET into it, or another
@@ -4909,7 +4920,8 @@ index 0000000..e0b937c
 +static void a_inner(spu_context* c) { (void)c; }
 +static void b_entry(spu_context* c) { (void)c; }
 +static void f_entry(spu_context* c) { (void)c; }
-+static void prim(spu_context* c) { (void)c; }
++static int prim_calls;
++static void prim(spu_context* c) { (void)c; prim_calls++; }
 +
 +#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 +enum { CANON = 0x1000, A_SIZE = 0x400, B_SIZE = 0x300, F_SIZE = 0x200 };
@@ -5023,6 +5035,18 @@ index 0000000..e0b937c
 +        ctx.pc = 0x3F000;
 +        spu_run_with_halt(spu_indirect_branch, &ctx);
 +        CHECK(ctx.gpr[3]._u32[0] == 7 && ctx.stop_code == 0x55);
++        /* ...and when that code reaches a compiled function, the function runs: the
++         * interpreter handing back is a transfer, not the end of the SPU thread. */
++        if (spu_lifted_lookup(&ctx, 0x80) == prim) {
++            static const uint8_t tail2[] = { 0x40, 0x80, 0x04, 0x83,     /* il $3, 9 */
++                                             0x30, 0x00, 0x10, 0x00 };   /* bra 0x80 */
++            memcpy(ctx.ls + 0x3F100, tail2, sizeof tail2);
++            ctx.status = SPU_STATUS_RUNNING; ctx.stop_code = 0;
++            const int before = prim_calls;
++            ctx.pc = 0x3F100;
++            spu_run_with_halt(spu_indirect_branch, &ctx);
++            CHECK(ctx.gpr[3]._u32[0] == 9 && prim_calls == before + 1);
++        } else CHECK(!"prim not at 0x80 here");
 +    }
 +    unsigned seen = 0; unsigned long long claims = 0; spu_module_stats(&reg, &seen, &claims);
 +    CHECK(seen == 3 && claims >= 6);

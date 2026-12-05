@@ -92,3 +92,9 @@ Both converts recompile all of the game's code.
   target at whatever offset A was left pointing to. It gets a colour attachment of its own that
   nothing is drawn into, so the display buffer's target is not destroyed and remade twice a frame.
   `RSX_NONE_TARGET=0` restores the old behaviour.
+
+## 0.6.38
+
+- 0.6.37 still stopped the SPU thread after a compiled job returned: the interpreter carried the
+  return on through the job manager's kernel, but when it reached compiled code again the hand-back
+  was treated as the end of the run (`stopped pc=0x3FA80`). It is now a transfer to that code.

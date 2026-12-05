@@ -80,3 +80,15 @@ The compiler does best when it knows which branches a game takes and which calls
    keep using that file; delete it to stop. Another counting build adds more play data to it.
 
 Both converts recompile all of the game's code.
+
+## 0.6.37
+
+- 0.6.36 regression (SSX stuck on the EA logo, no sound): a compiled job program returns into the
+  middle of the job manager's kernel (the address after the call, around LS 0x3FB80), which is not
+  a function start. That was treated as a runaway branch and the SPU thread was stopped at its
+  first job. With job programs registered the return is now carried on in the interpreter until it
+  reaches compiled code again. `SPU_INTERP_UNLIFTED=0` restores the stop.
+- A pass with `SET_SURFACE_COLOR_TARGET` 0 (SSX's shadow maps) no longer takes over the colour
+  target at whatever offset A was left pointing to. It gets a colour attachment of its own that
+  nothing is drawn into, so the display buffer's target is not destroyed and remade twice a frame.
+  `RSX_NONE_TARGET=0` restores the old behaviour.

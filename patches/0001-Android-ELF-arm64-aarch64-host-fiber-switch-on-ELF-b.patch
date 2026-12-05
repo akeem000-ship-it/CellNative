@@ -457,7 +457,7 @@ index 53bbaf8..ded6a9e 100644
  /* Old / non-_2 variants from earlier SDK builds — same semantics. */
  s32 cellSaveDataAutoSave(u32 version, const char* dirName,
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a6..1090db7 100644
+index f8a97a6..0eab870 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -40,8 +40,18 @@ extern u32 ppu_vm_size;
@@ -481,7 +481,50 @@ index f8a97a6..1090db7 100644
  #define ENG_MAX_TEXTURES   RSX_DRAW_ENGINE_TEXTURE_CACHE
  #define ENG_MAX_VTEXTURES  64
  #define ENG_MAX_PIPELINES  8192
-@@ -3093,6 +3103,23 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -957,6 +967,20 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+  * vtable path's target_for binds by. Resolution stops at the first member
+  * that cannot be created, as that path stops at the first gap. Returns how
+  * many were resolved, or 0. */
++#define ENG_LOCATION_NONE 0xFFFFFFF0u       /* a colour attachment at no guest address */
++/* Whether RT_ENABLE 0 is taken as "no colour target". Off unless the build asks: the
++ * tests here never write the register and expect target A. RSX_NONE_TARGET=0 turns it
++ * off at run time. */
++#ifndef RSX_DRAW_ENGINE_NONE_TARGET
++#define RSX_DRAW_ENGINE_NONE_TARGET 0
++#endif
++static int eng_none_target(const rsx_dsp_surface* sf)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("RSX_NONE_TARGET");
++                  on = e ? (e[0] != '0') : RSX_DRAW_ENGINE_NONE_TARGET; }
++    return on && sf->color_target == CELL_GCM_SURFACE_TARGET_NONE;
++}
+ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+ {
+     rsx_dsp_surface sf;
+@@ -966,6 +990,21 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+     const u32 sel = (sf.color_target == CELL_GCM_SURFACE_TARGET_1) ? 1u : 0u;
+     const rsx_be_format fmt = eng_surface_format(sf.color_format);
+     const u32 aa_grid = sf.aa_sx | (sf.aa_sy << 8);
++    /* SET_SURFACE_COLOR_TARGET none: a depth-only pass (a shadow map). The colour
++     * offsets still hold whatever the last pass set, and binding "A" there took the slot
++     * of the real target at that address: SSX's shadow pass names no colour target with
++     * A's offset left at 0, the display buffer's, so the display buffer's target was
++     * destroyed and remade at the shadow map's size, then back, every frame. The host
++     * pass still needs a colour attachment, so it gets one that belongs to no guest
++     * address, per size; nothing is drawn into it (sink_end clears the colour mask). */
++    if (eng_none_target(&sf)) {
++        const u32 w = sf.clip_w ? sf.clip_w : g.width, h = sf.clip_h ? sf.clip_h : g.height;
++        const u32 none = eng_surface_get(ENG_LOCATION_NONE, (w << 16) | (h & 0xFFFFu), w, h,
++                                         RSX_BE_FMT_R8G8B8A8, 0, aa_grid);
++        if (none == ENG_INVALID) return 0;
++        slots[0] = none;
++        return 1;
++    }
+     const u32 first = eng_surface_get(sf.color_location[sel], sf.color_offset[sel],
+                                       sf.clip_w, sf.clip_h, fmt, sf.color_pitch[sel], aa_grid);
+     if (first == ENG_INVALID) return 0;
+@@ -3093,6 +3132,23 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              }
              const u32 conv = eng_zdepth_as_color((u32)zsrc, &t);
              if (conv) { textures[u] = conv; continue; }
@@ -505,7 +548,7 @@ index f8a97a6..1090db7 100644
              if (eng_zdepth_to_guest((u32)zsrc)) {
                  textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                                 t.width, t.height, t.mipmaps, t.pitch,
-@@ -3225,13 +3252,41 @@ static struct {
+@@ -3225,13 +3281,41 @@ static struct {
      char first[2048];
  } s_pd;
  
@@ -548,7 +591,7 @@ index f8a97a6..1090db7 100644
          snprintf(path, sizeof path, "%s/draws.txt", s_pd.dir);
          s_pd.draws_log = fopen(path, "w");
      }
-@@ -3386,15 +3441,7 @@ static void pd_close_pass(void)
+@@ -3386,15 +3470,7 @@ static void pd_close_pass(void)
      fflush(s_pd.index);
      s_pd.pass++;
      s_pd.open = 0;
@@ -565,7 +608,7 @@ index f8a97a6..1090db7 100644
  }
  
  /* PS3RECOMP_ENG_POLY_OFFSET=0: draw without the guest's polygon offset (the
-@@ -3495,7 +3542,8 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3495,7 +3571,8 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
              }
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
@@ -575,7 +618,7 @@ index f8a97a6..1090db7 100644
              t.remap & 0xFFFFu, t.wrap >> 28, src);
      }
  }
-@@ -3506,6 +3554,15 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3506,6 +3583,15 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
  static void pd_present(u32 presented)
  {
      if (s_pd.state == 0) pd_capturing();
@@ -591,7 +634,7 @@ index f8a97a6..1090db7 100644
      if (s_pd.state == 1 && !s_pd.after_s && g.guest_draws >= s_pd.min_draws) {
          if (pd_open_index())
              fprintf(s_pd.index, "frame %u (after a frame of %u guest draws)\n",
-@@ -3521,6 +3578,7 @@ static void pd_present(u32 presented)
+@@ -3521,6 +3607,7 @@ static void pd_present(u32 presented)
          fprintf(s_pd.index, "present%03u: surface %u 0x%08X, %u guest draws\n",
                  s_pd.pass, presented, g.surfaces[presented].offset, g.guest_draws);
          fflush(s_pd.index);
@@ -599,6 +642,23 @@ index f8a97a6..1090db7 100644
      }
  }
  
+@@ -3681,6 +3768,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+ 
+     rsx_be_render_state rs;
+     rsx_draw_engine_decode_render_state(&g.rsx, &rs);
++    if (eng_none_target(&sf)) { rs.color_mask = 0; rs.color_mask_mrt = 0; }
+ 
+     rsx_dsp_viewport vp;
+     rsx_dsp_get_viewport(&g.rsx, &vp);
+@@ -3897,6 +3985,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+ 
+     rsx_dsp_surface sf;
+     rsx_dsp_get_surface(&g.rsx, &sf);
++    if (eng_none_target(&sf))      /* no colour target: nothing to clear */
++        mask &= ~(u32)(RSX_CLEAR_COLOR_R | RSX_CLEAR_COLOR_G | RSX_CLEAR_COLOR_B | RSX_CLEAR_COLOR_A);
+     if (mask & (RSX_CLEAR_COLOR_R | RSX_CLEAR_COLOR_G |
+                 RSX_CLEAR_COLOR_B | RSX_CLEAR_COLOR_A)) {
+         const u32 c = rsx_dsp_clear_color(&g.rsx);
 diff --git a/libs/video/rsx_draw_engine.h b/libs/video/rsx_draw_engine.h
 index 5b3d235..4bd7351 100644
 --- a/libs/video/rsx_draw_engine.h
@@ -2103,6 +2163,69 @@ index 6f32585..fbff3ee 100644
          pvkDestroyDevice(s_vk.device, NULL);
      }
      if (s_vk.instance && pvkDestroyInstance) pvkDestroyInstance(s_vk.instance, NULL);
+diff --git a/libs/video/tests/test_rsx_draw_engine.c b/libs/video/tests/test_rsx_draw_engine.c
+index a5c58e0..4b4ca37 100644
+--- a/libs/video/tests/test_rsx_draw_engine.c
++++ b/libs/video/tests/test_rsx_draw_engine.c
+@@ -467,6 +467,41 @@ static void bind_texture_unit(u32 location, u32 offset)
+     m(M_TEX_UNIT + 0x18, (4u << 16) | 4u);    /* image rect 4x4 */
+ }
+ 
++/* ---- 0. no colour target (run with RSX_NONE_TARGET=1) --------------------- */
++
++/* A depth-only pass names no colour target and leaves A's offset where the last pass
++ * put it. It must not take over the target that really lives at that offset. */
++static void test_none_target(void)
++{
++    printf("-- no colour target\n");
++    engine_up();
++    m(0x0220, 1u);                                 /* RT_ENABLE: A */
++    m(M_CLEAR_BUFFERS, 0xF0u);
++    CHECK(stub.n_color_create == 1 && stub.n_clear_color == 1, "A is created and cleared");
++    const u32 a = stub.last_created_color;
++
++    m(0x0220, 0u);                                 /* none: the shadow pass */
++    m(M_SURFACE_CLIP_H, 512u << 16);
++    m(M_SURFACE_CLIP_V, 512u << 16);
++    m(M_CLEAR_BUFFERS, 0xF3u);
++    CHECK(stub.alive[a] && stub.n_color_release == 0, "A survives a pass with no colour target");
++    CHECK(stub.n_clear_color == 1, "and that pass clears no colour");
++    const int made = stub.n_color_create;
++
++    m(0x0220, 1u);                                 /* back to A at its own size */
++    m(M_SURFACE_CLIP_H, 256u << 16);
++    m(M_SURFACE_CLIP_V, 256u << 16);
++    m(M_CLEAR_BUFFERS, 0xF0u);
++    m(0x0220, 0u);
++    m(M_SURFACE_CLIP_H, 512u << 16);
++    m(M_SURFACE_CLIP_V, 512u << 16);
++    m(M_CLEAR_BUFFERS, 0x03u);
++    CHECK(stub.n_color_create == made && stub.n_color_release == 0,
++          "going back and forth creates nothing (%d created, %d released)",
++          stub.n_color_create - made, stub.n_color_release);
++    engine_down();
++}
++
+ /* ---- 1. the surface set -------------------------------------------------- */
+ 
+ static void test_surface_set(void)
+@@ -3052,6 +3087,8 @@ int main(int argc, char** argv)
+         printf("%s\n", g_failures ? "FAIL" : "PASS single present");
+         return g_failures ? 1 : 0;
+     }
++    { const char* e = getenv("RSX_NONE_TARGET");
++      if (e && e[0] == '1') { test_none_target(); goto done_tests; } }
+     test_surface_set();
+     test_surface_aliasing();
+     test_mrt_set();
+@@ -3093,6 +3130,7 @@ int main(int argc, char** argv)
+     test_target_churn();
+ 
+     free(vm_base);
++done_tests:
+     printf(g_failures ? "\n%d check(s) FAILED\n" : "\nall checks passed\n",
+            g_failures);
+     return g_failures ? 1 : 0;
 diff --git a/libs/video/tests/test_vulkan_engine_paths.c b/libs/video/tests/test_vulkan_engine_paths.c
 new file mode 100644
 index 0000000..546846f
@@ -2860,7 +2983,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..3d4174f 100644
+index 623f285..e096589 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,6 +38,9 @@
@@ -3515,6 +3638,34 @@ index 623f285..3d4174f 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
+@@ -2926,7 +3379,7 @@ void spu_indirect_branch(spu_context* ctx)
+         static uint32_t seen[16]; static int n_seen = 0;
+         int known = 0;
+         for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
+-        if (!known && n_seen < 16) {
++        if (!known && n_seen < 16 && !s_module_count) {
+             seen[n_seen++] = ctx->pc;
+             fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
+                     "(lr=0x%05X) -- ending the job\n",
+@@ -2963,8 +3416,16 @@ void spu_indirect_branch(spu_context* ctx)
+           uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
+                         ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
+           static int s_iu = -1;
+-          if (s_iu < 0) { const char* e = getenv("SPU_INTERP_UNLIFTED"); s_iu = e ? 1 : 0; }
+-          if (s_iu && w0) {
++          if (s_iu < 0) { const char* e = getenv("SPU_INTERP_UNLIFTED"); s_iu = e ? (e[0] != '0') : -2; }
++          /* With job modules registered this is the ordinary way a job ends: it returns
++           * into the middle of the manager's function that called it (the address after
++           * the call), which is no function start. While the job was interpreted the
++           * interpreter simply carried on there; now that the job is compiled the return
++           * arrives here, and stopping the SPU for it killed the thread at its first job
++           * (SSX: the audio thread after its mixer, the movie's after its decoder).
++           * SPU_INTERP_UNLIFTED=0 keeps the stop. */
++          const int interp = s_iu == 1 || (s_iu == -2 && s_module_count);
++          if (interp && w0) {
+               static int _n = 0;
+               if (PS3_LOG_FIRST(_n, 8))
+                   fprintf(stderr, "[spu] img=%d interpreting unlifted LS 0x%05X "
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
 index 859aa6b..06924df 100644
 --- a/runtime/spu/spu_context.h
@@ -4716,10 +4867,10 @@ index 0000000..af40e29
 +}
 diff --git a/tests/test_spu_module_claim.c b/tests/test_spu_module_claim.c
 new file mode 100644
-index 0000000..cbeb6e6
+index 0000000..e0b937c
 --- /dev/null
 +++ b/tests/test_spu_module_claim.c
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,158 @@
 +/* Job modules claimed by content (spu_module_register, spu_channels.c): a module becomes
 + * resident wherever local store holds exactly the bytes it was lifted from, at the first
 + * arrival at one of its function starts; a different byte, a GET into it, or another
@@ -4860,6 +5011,19 @@ index 0000000..cbeb6e6
 +    load(&other, 0x5000, A, A_SIZE);
 +    CHECK(spu_lifted_lookup(&other, 0x5030) == a_entry);
 +    CHECK(spu_lifted_lookup(&ctx, 0x5030) == b_entry);
++    /* A compiled job returns into the middle of its caller, the manager: code that is
++     * there but is no function start. That is carried on in the interpreter, not a fault. */
++    {
++        void spu_indirect_branch(spu_context*);
++        int spu_run_with_halt(void (*entry)(spu_context*), spu_context*);
++        static const uint8_t tail[] = { 0x40, 0x80, 0x03, 0x83,      /* il $3, 7 */
++                                        0x00, 0x00, 0x00, 0x55 };    /* stop 0x55 */
++        memcpy(ctx.ls + 0x3F000, tail, sizeof tail);
++        ctx.gpr[3]._u32[0] = 0;
++        ctx.pc = 0x3F000;
++        spu_run_with_halt(spu_indirect_branch, &ctx);
++        CHECK(ctx.gpr[3]._u32[0] == 7 && ctx.stop_code == 0x55);
++    }
 +    unsigned seen = 0; unsigned long long claims = 0; spu_module_stats(&reg, &seen, &claims);
 +    CHECK(seen == 3 && claims >= 6);
 +    fprintf(stderr, "module-claim: ok (%llu claims)\n", claims);
@@ -7013,6 +7177,19 @@ index 0000000..b6c820f
 +
 +if __name__ == "__main__":
 +    sys.exit(main())
+diff --git a/tools/test_rsx_immediate_vertices.py b/tools/test_rsx_immediate_vertices.py
+index 86f8d79..d3459fb 100644
+--- a/tools/test_rsx_immediate_vertices.py
++++ b/tools/test_rsx_immediate_vertices.py
+@@ -30,6 +30,8 @@ def main():
+                         *["libs/video/" + s for s in sources]], cwd=root, check=True)
+         subprocess.run([str(binary)], cwd=root, check=True)
+         subprocess.run([str(binary), "single"], cwd=root, check=True)
++        subprocess.run([str(binary)], cwd=root, check=True,
++                       env={**os.environ, "RSX_NONE_TARGET": "1"})
+ 
+ 
+ if __name__ == "__main__":
 diff --git a/tools/test_spu_dispatch_cache_miss.py b/tools/test_spu_dispatch_cache_miss.py
 new file mode 100644
 index 0000000..529a38d

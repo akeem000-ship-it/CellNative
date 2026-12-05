@@ -15,7 +15,7 @@ function(cellnative_game_target name)
     if(TARGET ps3recomp_runtime AND PS3RECOMP_DIR)
         set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/rsx_draw_engine.c"
                      TARGET_DIRECTORY ps3recomp_runtime APPEND PROPERTY
-                     COMPILE_DEFINITIONS RSX_DRAW_ENGINE_SURFACES=256 RSX_DRAW_ENGINE_ZDEPTHS=128)
+                     COMPILE_DEFINITIONS RSX_DRAW_ENGINE_SURFACES=256 RSX_DRAW_ENGINE_ZDEPTHS=128 RSX_DRAW_ENGINE_NONE_TARGET=1)
     endif()
     if(ANDROID)
         add_library(${name} SHARED ${ARGN} "${CELLNATIVE_NATIVE_DIR}/android_entry.cpp"

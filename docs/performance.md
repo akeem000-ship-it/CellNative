@@ -30,6 +30,9 @@ each piece off. Switches go in the game's page in the phone app: **Troubleshooti
 | getenv cache | The runtime reads its debug switches with getenv on hot paths; answers are cached until the environment changes. | `CELLNATIVE_ENV_CACHE=0` |
 | Shader and pipeline caches | Translated shaders and Vulkan pipelines are kept between runs (`.cellnative_shadercache` in the game's save folder). | delete the folder to rebuild |
 | Draw batching | Draws are recorded into one command buffer and submitted together instead of one submit and one wait for the GPU per draw. | `VK_DRAW_BATCH=0` |
+| SPU dispatch cache, misses | "Nothing compiled at this address" is remembered like a hit. The interpreter asks before every instruction of a job nothing was compiled for. | `SPU_DISPATCH_CACHE_MISSES=0` |
+| Directory polling | A game thread that keeps calling `cellFsReaddir` after the end of a directory (free on a console, a whole core here) is slowed to a few hundred calls a second. | `PS3RECOMP_READDIR_NAP=0` |
+| GPU wait report | The `[RSX wait]` line: when waits pass 8 ms a frame, which renderer function waited, how often and for how long. | `PS3RECOMP_VK_WAIT_SITES=0` (`=1` always) |
 | CPU report | The `[cpu]` lines. | `CELLNATIVE_CPU=0` |
 | Thread priorities | The game's PPU and SPU threads run slightly above normal priority and the app's helper threads (report, profiler) below. | `CELLNATIVE_PRIO=0` |
 | Display rate hint | With the refresh rate on Automatic, the display is told the frame cap (for example 30), so it picks a refresh rate the cap divides evenly. | set a refresh rate in the game's settings |

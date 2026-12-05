@@ -896,6 +896,7 @@ static void start_profiler()
      * the [prof] lines they say what a busy thread is doing, not just where. */
     setenv("PS3_HLE_TOP", "10", 0);
     setenv("PS3_POLLTOP", "10", 0);
+    setenv("SPU_INTERP_STATS", "10", 0);   /* which SPU code runs in the interpreter (nothing compiled for it) */
 
     const char* file = getenv("CELLNATIVE_PROFILE_FILE");
     if (file && *file) {                                   /* mkdir -p of its folder */

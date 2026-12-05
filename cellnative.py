@@ -1099,11 +1099,41 @@ def lift(tc, elf, work, log, rep, hot=None):
     rep.log(f"{n_funcs:,} functions found")
     rep.stage("Translating PS3 code to C++")
     t0 = time.time()
-    run([tc.python(), os.path.join(tools, "ppu_lifter.py"), elf, "--functions", funcs,
-         "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES),
-         # the game's own memcpy/memset/strlen/memcmp, found by running them, call the phone's
-         "--host-idioms"]
-        + (["--hot-functions", hot] if hot else []), rep, log=log)
+    # This step can run for a long time on a big game and the translator is another program:
+    # a clock in the status line every second, plus the translator's own progress lines.
+    import threading
+    state = {"what": "starting", "frac": 0.0}
+    stop = threading.Event()
+
+    def tick():
+        while not stop.wait(1.0):
+            rep.progress(0.01 + 0.11 * state["frac"],
+                         f"translating: {human_time(time.time() - t0)} so far, {state['what']}")
+
+    def on_line(line):
+        m = re.search(r"lifted (\d+)/(\d+) functions.*?eta ([\d.]+)m", line)
+        if m:
+            done, n = int(m.group(1)), int(m.group(2))
+            state["frac"] = 0.8 * done / max(1, n)
+            state["what"] = f"{done:,} of {n:,} functions, about {human_time(float(m.group(3)) * 60)} left"
+        elif "Host idioms:" in line:
+            state["frac"] = max(state["frac"], 0.8)
+            state["what"] = "checking the game's memory routines (4 min at most)"
+        elif re.search(r"emitting \d+/", line):
+            state["frac"] = max(state["frac"], 0.9)
+            state["what"] = "writing the C++ files"
+        if re.search(r"lifted \d+/|Host idioms:|parallel lift|source files changed", line):
+            rep.log("  " + line.strip())
+
+    threading.Thread(target=tick, daemon=True).start()
+    try:
+        run([tc.python(), os.path.join(tools, "ppu_lifter.py"), elf, "--functions", funcs,
+             "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES),
+             # the game's own memcpy/memset/strlen/memcmp, found by running them, call the phone's
+             "--host-idioms"]
+            + (["--hot-functions", hot] if hot else []), rep, log=log, on_line=on_line)
+    finally:
+        stop.set()
     try:
         with open(os.path.join(recomp, "host_idioms.json")) as f:
             idioms = json.load(f)

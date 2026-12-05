@@ -106,3 +106,8 @@ help obtain any. Use it only with games you own and dumped yourself.
 ## License
 
 MIT, see [LICENSE](LICENSE). Third-party components and their licenses: [THIRD-PARTY.md](THIRD-PARTY.md).
+
+## Want to help?
+
+Testers and developers are welcome: see [docs/HELP-WANTED.md](docs/HELP-WANTED.md) for the open problems and
+[docs/sending-a-log.md](docs/sending-a-log.md) for how to report a test. Never share game files, keys or converted packs.

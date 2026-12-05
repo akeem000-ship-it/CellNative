@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: What needs doing
+    url: https://github.com/akeem000-ship-it/CellNative/blob/main/docs/HELP-WANTED.md
+    about: The open problems, written up for someone new to the code.

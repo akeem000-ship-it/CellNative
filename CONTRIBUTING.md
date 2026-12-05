@@ -1,6 +1,7 @@
 # Contributing to CellNative
 
-Thanks for helping. A few ground rules:
+Thanks for helping. [docs/HELP-WANTED.md](docs/HELP-WANTED.md) lists what needs doing, and
+[docs/sending-a-log.md](docs/sending-a-log.md) says how to send a report we can act on. A few ground rules:
 
 - **No game content, ever.** Do not attach or link game files, dumps, decrypted EBOOTs, keys, firmware or
   copyrighted assets in issues or pull requests. Logs, descriptions and screenshots of your own runs are fine.

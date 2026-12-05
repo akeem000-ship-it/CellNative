@@ -116,3 +116,27 @@ of it in the ten passes drawn into 1120x584.
 - A branch into local store that is not code (log 29: SPU thread stopped at 0x030F8 after 330 s)
   now logs the last dispatched addresses, local store around pc/lr/sp and which compiled code
   owns which range. Cause not yet known.
+
+## 0.6.40
+
+Log 30 (0.6.39, SSX tutorial, Fold8): 12 to 14 fps, 80 ms a frame. The per-pass GPU times add up to
+27 to 41 ms a frame and the render thread uses about 28 ms of CPU a frame, but the two ran one after
+the other: the frame's batch was submitted at the present and waited for (32 to 36 ms in
+`vk_eng_present`), so neither side was busy more than half the time.
+
+- **A frame's batch is left on the GPU while the next frame is recorded** (`VK_ASYNC_PRESENT=0`
+  turns it off). Two command buffers, two sets of rings and descriptor pools, swapped at each
+  present. Every destroy in the backend waits for the batch in flight first; image releases are
+  deferred instead. The read-back present is completed at the start of the next present, so the
+  picture is shown one frame later. Costs about 176 MB more host-visible memory.
+- A new texture's or target's first commands (layout, clear) join the open batch. Each was a
+  submission and a wait of its own, and at the start of a frame that wait was for the whole frame
+  before.
+- A zeta the title cleared and has not drawn into is read by snapshot, like one it drew into. It
+  went through guest memory (wait, read-back, convert, upload) once a frame in SSX, early in the
+  frame, which would also have ended the overlap above.
+- SPU: an indirect branch target loses its two low bits before the lookup, as on hardware and in
+  the interpreter. With a low bit set, compiled code found no function where interpreted code ran.
+- `SPU_MODULES_SKIP` did nothing in 0.6.39 (the check was never called). It works now.
+- Still open: sound stops when gameplay starts (80 s into log 30), and the SPU thread stop at
+  0x030F8 from log 29 (not seen in log 30).

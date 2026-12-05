@@ -2,7 +2,7 @@
 
 | File | Version | SHA-256 |
 |---|---|---|
-| [CellNative-Setup-0.6.39.exe](CellNative-Setup-0.6.39.exe) | 0.6.39 | `843e466762bb42e0a652f80a398317d4428bcced596196a987199493053174d1` |
+| [CellNative-Setup-0.6.40.exe](CellNative-Setup-0.6.40.exe) | 0.6.40 | `be7d0dffafa973f4b2701f38a7470b819a390871250b8674e29aeb36967ad907` |
 
 Windows installer for the converter. It installs the phone app onto a connected phone as part of converting.
 Early test build, not code-signed. It contains no game files, keys or firmware.

@@ -71,4 +71,5 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   with the compiled SPU job programs on or off (`SPU_MODULES=0`), and the same bad calls are in
   logs from 0.6.34, where the game happened to survive them.
 - Open: the menu's 3D background is GPU-bound at about 20 fps (two groups of draws at 21-25 ms).
-- See `docs/performance.md` for the rest.
+- See `docs/HANDOFF.md` (what earlier sessions knew, how a release is made, the jump bug in detail)
+  and `docs/performance.md` (history) for the rest.

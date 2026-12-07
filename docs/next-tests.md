@@ -23,6 +23,62 @@ for the job to be handed out… what hands it out is not known". A job that cost
 not shorten a gap in which it was not running. That unknown is the first thing to settle, and
 test 1 is a way to settle it that has not been tried.
 
+## Where the heat comes from (deduced, not measured directly)
+
+The notes measure the pieces; this is what they add up to. It is a deduction from the runs of
+6 and 7 December, not a new measurement, and the last paragraph says how to check it.
+
+**It is the CPU, not the GPU.** Dropping the render scale to 75% halved the GPU time a frame and
+changed the thermal picture not at all once the 4 C cooler start of that run is allowed for, and
+the GPU's clock is clamped to 222 MHz of 1300 within seconds of launch, which caps the power it
+can be drawing. The GPU here is a victim of the throttle, not a cause of it.
+
+**Within the CPU it is the shape of the work, more than the amount.** Cores 0-5 share one clock
+domain. Six kernels scattered across them, each waking thousands of times a second for a few
+microseconds, keep every core in that cluster awake: they are busy 45 to 67% of the time and
+doze the rest in 27,000 to 45,000 stops a second, every stop shorter than the 560 us this chip
+needs for its deeper idle state, which therefore gets 0 to 3% of their time. The governor holds
+3.0 to 3.5 GHz for that, although the clock floor is at its lowest and no single thread is above
+about 40% of a core. Cores 6-7, with 15 to 28% busy, reach the deeper state 36 to 83% of the
+time. So the cluster sits at full-clock voltage essentially all the time while doing perhaps half
+a core of real work each, and power goes roughly as voltage squared times frequency.
+
+That accounts for the three results that otherwise look contradictory:
+
+- Halving the SPU load (520% of a core to 280%) moved level 4 from 0:15 to 0:41 and no further.
+  The amount halved; the shape did not.
+- Making the kernels nap more moved the cost rather than removing it: 140 to 200% of a core in
+  the kernel and 60 to 70% in interrupts, about 6,000 naps a second per thread. Heat does not
+  care whether a cycle is spent in the game's code or in the timer interrupt that ends a nap.
+- Cutting the looks to 4 kept the phone at level 0 to 2 through the videos and menus, then level
+  4 came within 15 s of the 3D scene starting. Total load is not the trigger on its own; holding
+  the cluster awake and clocked is.
+
+**What follows, in order of likely effect:** fewer cores awake, so the rest can power-gate (idle
+cores gate individually even though the cluster's clock is shared); fewer and longer stops, so a
+stop passes 560 us and reaches the deeper state, which argues for batching the sound chain rather
+than making each job cheaper; and only then less total work, which is where most of the effort
+has gone so far and is the weakest of the three on this evidence.
+
+**How to check the deduction.** Pin the SPU kernels to two cores and read the three columns
+`tools/heat.py watch` already collects: whether those two saturate, whether the other four reach
+the deeper idle state, and what the chip does. If concentrating the same work on fewer cores
+lowers the temperature, the shape is the cause. If the chip is as hot with four cores gated as
+with none, it is the amount after all, and test 3 and test 5 matter more than test 2. One limit
+on all of this: the log has a single battery-power figure, so CPU, GPU, display and memory cannot
+be separated from it directly.
+
+## The order to run them
+
+1. **Test 1**, the diagnostic: it is cheap and it decides whether the sound is a scheduling
+   problem or something inside the game's own code.
+2. **Tests 2 and 3**, which attack the shape of the work, including the two-core pin above.
+3. **Test 5**, less work on the SPUs at all.
+4. **Test 4**, the audio lead, which hides what is left.
+
+Test 1 and the control run can share a single run with any of the others, since they only add
+measurements.
+
 ## 1. Measure run-queue wait, not CPU time (diagnostic, do this first)
 
 **The guess.** The thread that hands out the sound jobs is runnable and waiting for a core, not
@@ -56,7 +112,8 @@ six polling threads from the one thread the sound chain waits on.
 
 - `CELLNATIVE_CORES_SPU=0-3` — the setting exists and `CLAUDE.md` says it has never been run.
   The SPU kernels get cores 0 to 3; the PPU threads, the render thread and the renderer keep
-  4 to 7. (Also try `0-2`.)
+  4 to 7. Then `0-1`, which is also the test of the heat deduction above: two cores saturated
+  and four gated, against six cores half busy and none gated.
 - Give the SPU kernels a worse priority than the PPU threads, instead of the same one: in the
   priority block of the report thread, `spu` threads to +2 or +5 and `ppu ` threads at −4.
   A new setting, say `CELLNATIVE_PRIO_SPU`, keeps it testable.

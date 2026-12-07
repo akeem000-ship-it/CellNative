@@ -560,9 +560,11 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   present call, yet the player saw "the same, still stuttering": what they see is either later
   (the compositor; `[RSX shown]` in pack C measures it) or the sound's stutter.
 - Found in test 3's second timeline window (75 s in, the phone hot): a sound block every 10.8 ms
-  (5.3 allowed), 294 job starts a second against 1,693 cool, while the SPU threads slept more than
-  half of that second. The long "waits" before a job start include the previous job's own run at
-  the cut clock: the jobs themselves have to get cheaper.
+  (5.3 allowed) while the SPU threads slept more than half of that second. CORRECTED on 7 December
+  afternoon: this note first said 294 job starts a second against 1,693 cool, and drew from it that
+  the jobs themselves have to get cheaper. Both figures were wrong: the script divided by the
+  timeline file's whole span (11.6 and 61.8 s) instead of the one-second window. The windows hold
+  19,684 and 18,137 job starts. See "One conclusion" below for what they do show.
 - In the build since 7 December 07:10 (pack C = pack B + this), NOT yet run: an armed kernel no
   longer hashes reads of more than 256 bytes (a job's input, or the kernel taking a job). With news
   armed they end in "a job at work, no sleep" whatever the hash says, and hashing them cost about a
@@ -589,6 +591,109 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   later than asked. `[RSX FPS]` times the present calls, this is what the player sees after the
   compositor, so judder can be measured instead of filmed. `PS3RECOMP_VK_SHOWN=0` turns it off.
   Compiled with the build's own flags, no warning.
+- One conclusion, against `docs/next-tests.md` (7 December afternoon; written at the desk from the
+  timelines of the morning tests, before any further run; nothing here has run on the phone).
+  - The evidence it rests on, recounted from the four morning runs' timeline windows
+    (`ftrace_perblock.py` and `ftrace_hops.py` in the session's scratchpad). Each window is one
+    second:
+
+    | run | window | clock held to (cores 0-5) | sound blocks | sound jobs a block | other jobs | job starts in all |
+    |---|---|---|---|---|---|---|
+    | test 1 | logos, 12 s | full | 187 | 101 | 0 | 18,932 |
+    | test 1 | 3D scene, 75 s | 61% | 69 | 172 | 3,600 | 15,489 |
+    | test 2 | logos | 61 to 88% | 188 | 102 | 0 | 19,242 |
+    | test 2 | 3D, 75 s | 61% | 107 | 153 | 0 | 16,411 |
+    | test 3 | logos | 80% (the 2.9 GHz limit) | 187 | 105 | 0 | 19,684 |
+    | test 3 | 3D, 75 s | 61% | 88 | 162 | 3,884 | 18,137 |
+    | test 4 | logos | 80% | 189 | 104 | 0 | 19,608 |
+    | test 4 | 3D, 75 s | 49% | 50 | 178 | 2,886 | 11,804 |
+
+    `spusubmix` is 38 a block in every window. The 3D scene adds kinds of sound job (40 against
+    34: `spumixer`, shelf and pass filters, `spucompressor1`, `spupan3d`) and the game's own jobs
+    (skinning, animation, `module_16E6E00`) on the same six kernels. In test 3 the hops of a
+    round trip through the PPU (median, logos at 80% clock against the 3D scene at 61%): the job
+    itself 16 against 19 us, event to proxy running 10 against 10, proxy to its post 4 against 3,
+    post to a job thread running 8 against 9, job thread running to the next job's start on an
+    SPU 37 against 37; the whole round trip 82 against 88. Clocks are from the `[heat]` lines.
+  - **The explanation.** The six kernels start about 16,000 to 19,000 jobs a second, and the
+    rate barely moves between about 60 and 100% of the clock, because a job start costs a hand-off
+    time that is mostly not computing: the hops above did not lengthen when the clock fell from
+    80 to 61%. What decides whether the sound is whole is how many jobs a block needs. The logos
+    and menus need about 100 a block, 19,000 a second for 188 blocks, which just fits (whole sound
+    in the first 30 s of every news run). The 3D scene needs 150 to 180 a block, 29,000 to 33,000
+    a second, and the game's own jobs take another 3,000 to 4,000 a second of the same kernels; it
+    cannot fit at any clock, and it gets 50 to 107 blocks. Heat cuts into the sound only below
+    about half the clock (test 4's window at 49%: 11,800 starts; the freezer run at 27 to 34%:
+    31 blocks).
+    - It explains the freezer run: the tutorial got 80 to 100 blocks at level 0 and 76 to 100% of
+      the clock, about what the 3D windows above get at 61%.
+    - It explains why every run "loses its sound as the phone gets hot". The 3D scene starts at
+      about the same time after launch as level 4 arrives, so the two were read as one cause. They
+      are confounded in every run so far.
+    - It explains why news made the logos whole and did not help the tutorial.
+    - It explains why the 75% scale and the clock limits left the sound alone.
+  - **What this changes in my own notes.** "The jobs themselves have to get cheaper" (from the
+    wrong 294 figure) is withdrawn. The job's own run is 16 to 19 us of an 82 to 88 us round trip;
+    the hand-off is the rest. The lever is the hand-off, and the number of hand-offs per block.
+    The hash skip in pack C cheapens the hand-off side, so it still belongs. A cheaper table scan
+    is part of the 37 us step and is still worth having, but it is not "making jobs cheaper".
+  - **The competing explanations, the measurement that tells them apart, and what each predicts.**
+    1. (above) Hand-off bound, demand set by the scene.
+    2. Clock bound: the jobs and hand-offs are computing at a cut clock. The deciding measurement is
+       the hops' medians against the clock in the same run. Already in hand from test 3: unchanged
+       from 80 to 61%. Explanation 2 predicted them about 30% longer. Against it, and not yet
+       repeated.
+    3. Run-queue wait, `docs/next-tests.md` test 1: the hand-out threads are runnable but waiting
+       for a core. The deciding measurement is `/proc/<tid>/schedstat`'s second field (time
+       runnable and not running) for every game thread, each 10 s, beside `[cpu]`. It is not in
+       the build yet.
+       - Prediction of explanation 1: in the 3D scene the proxy, both job threads and the Audio
+         Job Thread each wait less than 30 ms a second, and each SPU kernel less than 60 ms a
+         second.
+       - Prediction of explanation 3: those four PPU threads together wait 200 ms a second or
+         more in the 3D scene (a fifth of the time between job starts), and more there than in
+         the logos.
+       - The timeline already measures two of its steps: post to job thread running, and event
+         to proxy running, both 9 to 10 us median and 17 to 23 us at 90%, cool and hot. Those
+         are against explanation 3, but only for those two steps; the SPU side and the tails
+         are not covered.
+    4. The scene adds work, not chain length (a mix of 1 and 2): the kernels would be busy, not
+       waiting. Against it: they slept 43 to 55% of every 3D window (2.6 to 3.3 s of six
+       kernel-seconds).
+  - **The one test**, a measurement and not a new setting. Test 1's settings, no other change, on the
+    next build with the run-queue figure in the log (a change to the log only), one run from a
+    cool start, with the timeline's second window in the 3D scene. If that build also carries
+    pack C's changes, the logos window has to be compared with test 3's, not test 1's.
+    - Explanation 1 predicts, all four together: schedstat as under 3 above; job starts in the
+      3D window 15,000 to 19,000 a second whatever the clock between 55 and 100%; 150 to 180 sound
+      jobs a block; the round-trip median within 15% of the logos window's.
+    - What would change my mind, specifically: a hand-out thread waiting 100 ms a second or more
+      (run-queue: test 2 of `docs/next-tests.md`, the cores, comes first); the 37 us step growing
+      with 1/clock (clock bound: cheaper code first after all); or a 3D window at full clock with
+      150 blocks or more (then the scene's demand is not the limit).
+  - **The two documents, where they really disagree and where they describe different things.**
+    - The sound: `docs/next-tests.md` reads the freezer run rightly; the sound in the 3D scene
+      is not limited by the clock. "Gaps in which nothing runs at all" is a wrong reading: the
+      timeline's gaps are time between job starts, and in them the SPU kernel takes the next
+      job (the 37 us step: a table scan, a claim, about 18 MFC commands), the proxy and the job
+      threads run, and the previous job runs. It is the hand-off, which is running code, mostly
+      not clock bound by the hops above. My morning conclusion ("cheaper jobs") was the real
+      error, and it came from the miscount.
+    - The GPU: the two describe different things, and both hold. The GPU caused the long frame
+      hitches (the 75% scale removed every frame over 100 ms in the second minute), so the scale
+      is worth keeping for pacing. Nothing in my notes says the GPU makes the heat. The
+      deduction that it does not is reasonable but unmeasured: the log has one battery-power
+      figure for the whole phone.
+    - The heat's shape (six kernels keeping cores 0-5 out of their deeper idle state):
+      `docs/next-tests.md` deduces it from my own figures, and I have nothing against it. It is
+      a separate question from the sound's, with its own test (the SPU kernels pinned to two
+      cores, `CELLNATIVE_CORES_SPU=0-1`).
+    - Where the two lists of tests now agree: test 5 there (sound jobs on the PPU) and the
+      hand-off cost here are the same lever, fewer or cheaper hand-offs per block. Test 4 there
+      (a longer audio lead) cannot help while the 3D scene asks for more than the kernels can
+      start; it would only hide short dips.
+  - The queue of tests from the morning (packs B to D, the clock levels) is a list of
+    variations. By this conclusion it is held until the one test above has run.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was
@@ -625,4 +730,6 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
 - A convert with `--tune-phone` and no phone on USB builds for "any phone" instead and
   recompiles everything; check `adb devices` first (or see "Compiling while the phone is
   away" above).
-- See `docs/performance.md` for the rest.
+- See `docs/HANDOFF.md` (what earlier sessions knew, how a release is made; its account of the
+  helicopter-jump bug is from before the semaphore fix above) and `docs/performance.md` (history)
+  for the rest.

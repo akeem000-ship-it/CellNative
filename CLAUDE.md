@@ -565,6 +565,16 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   with the build's own flags, no warning. Packs: `Documents\CellNative\packs\C.cnpack`; the
   queue tests it after pack B with the 2.9 GHz clock limit and then the 2.5 GHz one
   (`BLUS30849.settings.M6-news-cap1.txt`).
+- Packs made on 7 December for the tests after B (all `Documents\CellNative\packs\`): C = B + the
+  hash skip + `[RSX shown]` (below); D = A + the hash skip, without the switch cases, built as a
+  fallback in case B fails on the phone and to tell the two changes apart. The build tree holds C.
+- In pack C, NOT yet run: `[RSX shown]` in the log every 5 s, how long each picture really stayed
+  on the screen, from the display's own times (`vkGetPastPresentationTimingGOOGLE`; only with a
+  frame cap, which the app sets to 30): pictures shown, how many refreshes each one was held (at
+  30 fps on a 120 Hz screen every picture should stay 4), and how many came more than a refresh
+  later than asked. `[RSX FPS]` times the present calls, this is what the player sees after the
+  compositor, so judder can be measured instead of filmed. `PS3RECOMP_VK_SHOWN=0` turns it off.
+  Compiled with the build's own flags, no warning.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

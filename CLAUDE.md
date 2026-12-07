@@ -861,6 +861,24 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     a new setting). Predictions for the repeat: the tutorial at 29 fps or more in the median at
     every clock level, 85% or more of the pictures held exactly 8 refreshes; the sound as in run45
     (no gain). If the picture falls back to run44's, run45 was the start temperature or the scene.
+- Test 2 repeated (7 December 17:43, `runs6-12-07-run46`; cool start, chip 30.4 C, skin 33.1
+  C; straight to the tutorial, 4:40). The picture held:
+  - Predictions for the repeat: the tutorial's median 29 fps or more at every clock level held
+    (30.0 at 43, 49, 55 and 61%; lowest tenth 28.6 to 29.3; no frame over 100 ms in any line).
+    85% or more held exactly 8 refreshes did NOT hold: 76% (run45 92%, run44 24%); 11% were held 9
+    or more and 9% 6 or fewer. The sound as in run45 held: whole in most of the first 42 s, then
+    35 to 118 blocks a second in the tutorial.
+  - The player: "sound was good at first then started getting choppier. gameplay is much
+    smoother", and "phone feels cooler".
+  - Heat, three runs from different starts (so not settled): level 4 at 1:04 (run45 0:47, run44
+    0:27 from a warm start), and the cores were never held below 43% in 4:40 (run45 fell to 28%
+    twice, run44 sat at 28% through the tutorial). Skin peak 50.5 C as before, 43.9 C at the end
+    (44.5 and 45.5). CPU mean 362% (366, 385).
+  - So the SPU kernels on 0-3 and the rest on 4-7 are the first change since news that the player
+    can see, in the picture and not in the sound. Two runs, both cool starts. It is a setting,
+    not a default yet: making it one is the user's call. The heat side's own test
+    (`CELLNATIVE_CORES_SPU=0-1`) and the hand-off short-circuit (for the sound) are each still to
+    run on their own.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

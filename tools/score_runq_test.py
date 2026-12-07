@@ -3,7 +3,8 @@
 
 LOG is the run's log (it must have `[runq]` lines, from native/android_entry.cpp), FTRACE_LOGOS the
 timeline's first window (in the logos, ftrace-<TITLE>.txt) and FTRACE_3D its second (in the 3D scene,
-the ".2" file). Run with python -I from the repository (it runs tools/ftrace_hops.py and
+the ".2" file). `--at-3d SECONDS` after them takes the run-queue figures for the 3D scene from
+around that time instead (when the timeline's window missed the scene). Run with python -I from the repository (it runs tools/ftrace_hops.py and
 tools/ftrace_perblock.py beside it).
 
 The predictions, as written (nothing here may be changed after the run):
@@ -24,6 +25,13 @@ import os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HANDOUT = ("Job Manager", "Job Thread", "Audio Job")
+
+
+def is_handout(name):
+    """The four hand-out threads of the predictions: the proxy ("Job Manager"), both job threads and
+    the Audio Job Thread. The log's `*` also marks other threads with "Audio" in their name
+    (SDLAudioP2, EAAudioCore), which the predictions do not cover."""
+    return name.endswith("*") and any(h in name for h in HANDOUT)
 
 
 def run_tool(name, *args):
@@ -106,7 +114,7 @@ def perblock(path, log):
     return (int(m.group(1)), float(m.group(2)), float(m.group(3))) if m else None
 
 
-def main(log, f_logos, f_3d):
+def main(log, f_logos, f_3d, at_3d=None):
     runq, heat = read_log(log)
     if not runq:
         sys.exit("no [runq] lines in %s: the run is not the one test (or schedstat was missing)" % log)
@@ -121,8 +129,12 @@ def main(log, f_logos, f_3d):
     print("windows: logos at %.0f s (cores 0-5 held to %s%%), 3D at %.0f s (%s%%)"
           % (t_l or -1, c_l, t_3 or -1, c_3))
     rq_l, rq_3 = runq_near(runq, t_l or 0), runq_near(runq, t_3 or 0)
-    hand_3 = {k: v for k, v in rq_3.items() if k.endswith("*")}
-    hand_l = {k: v for k, v in rq_l.items() if k.endswith("*")}
+    if at_3d is not None:      # the timeline's second window missed the 3D scene: run-queue figures from there
+        rq_3 = runq_near(runq, at_3d, 30.0)
+        print("run-queue figures for the 3D scene taken at %.0f s (+-30 s), not at the timeline's window; "
+              "b, c and d below still come from the timeline's window" % at_3d)
+    hand_3 = {k: v for k, v in rq_3.items() if is_handout(k)}
+    hand_l = {k: v for k, v in rq_l.items() if is_handout(k)}
     spu_3 = {k: v for k, v in rq_3.items() if k.startswith("spu")}
     print("run-queue wait in the 3D scene, ms a second: " +
           ", ".join("%s %.1f" % kv for kv in sorted(rq_3.items(), key=lambda kv: -kv[1])[:12]))
@@ -176,6 +188,10 @@ def main(log, f_logos, f_3d):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    a = sys.argv[1:]
+    at = None
+    if len(a) == 5 and a[3] == "--at-3d":
+        at = float(a[4]); a = a[:3]
+    if len(a) != 3:
         sys.exit(__doc__)
-    main(*sys.argv[1:])
+    main(*a, at_3d=at)

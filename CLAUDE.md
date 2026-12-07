@@ -755,6 +755,41 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     in the 3D scene at 80 to 90 us, against 20 to 40 us for a job handed out on the SPU side, so
     about 1.5 to 2 ms of the 10.8 ms a block takes there. More sound, not whole sound.
   - Run it alone, after the one test, not with it: the one test measures the system as it is.
+- The one test, run (7 December 17:05, pack E, test 1's settings, `runs6-12-07-run44`; scored
+  with `tools/score_runq_test.py`). Not as planned in two ways: it started warm (chip 43.8 C, skin
+  38.5 C), and the player reached the tutorial only at about 2:13, so the timeline's 75 s window fell
+  in the menus (37 kinds of sound job, 88 a block, 181 blocks). Predictions b, c and d need a 3D
+  window and are NOT scored by this run. The `[runq]` lines cover the whole run, so a and
+  explanation 3 are (`--at-3d 180`, the tutorial's lines).
+  - Result: prediction a of explanation 1 is wrong, and the run-queue wait is real.
+    - At full clock in the logos (8 to 28 s, sound whole), the four hand-out threads already
+      wait 100 to 180 ms a second together, up to 36 to 62 ms each (prediction: each under 30).
+      The six SPU kernels wait 270 to 490 ms a second together, 80 to 150 ms the busiest.
+    - In the menus at 55 to 61% of the clock: the four 175 to 260, the six kernels 400 to 520.
+    - In the tutorial at 28 to 49%: the four 215 to 527 (mean 428 around 3:00; each job thread
+      97 to 126, the Audio Job Thread 126, the proxy 80), the six kernels 450 to 1,130.
+    - So explanation 3's written prediction holds (200 ms a second or more in the 3D scene, and
+      more than in the logos), and one of the mind-changers fired (a hand-out thread at 100 ms a
+      second or more). But the tutorial ran at 28 to 49% of the clock, below the 55% the
+      predictions assumed, so clock and scene are confounded there again. The clean part is the
+      logos: every thread waits for a core even at full clock with the sound whole.
+    - The figures are means over 5 s from `/proc/self/task/<tid>/schedstat`. They say how long a
+      thread was ready and had no core, not when in the chain it happened.
+  - It is not "the hand-out threads wait while the kernels don't" (what `docs/next-tests.md` test
+    1 called contention): every busy game thread waits, the SPU kernels most. The game's runnable
+    threads ask for more cores than they get: the kernels run 270 to 500 ms a second each, the
+    renderer (`LoopRender`) 100 to 150 and waits 25 to 190, the Java side (`Thread-4`) about 60.
+  - What it changes: the 37 us step and the round trip's tails include run-queue wait. The
+    hand-off short-circuit is still worth its own run (it removes a PPU thread from each round
+    trip), but the first lever is now the one both documents name next: `docs/next-tests.md`
+    test 2, the SPU kernels apart from the PPU threads (`CELLNATIVE_CORES_SPU=0-3`, which exists,
+    then a lower priority for the kernels, which does not exist yet). One test at a time, its
+    predictions written first. The 3D window still has to be caught: the second window should be
+    at about 150 s for a player who goes straight to the tutorial (`PS3_FTRACE_AGAIN_S=150`).
+  - Fixed in the scoring script after the run (not in the predictions): its hand-out set took
+    every `*` thread, including `SDLAudioP2` and `EAAudioCore`; it now takes only the four the
+    predictions name. `--at-3d SECONDS` reads the run-queue figures for the 3D scene from around
+    that time.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

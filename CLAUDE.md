@@ -956,6 +956,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     animation, run on the same kernels).
   - What would say the deduction is wrong: cores 2-3 do get their deeper idle state but level 4
     comes as early and the skin peaks as high: then the cores' idle state is not where the heat is.
+- The heat test, run (7 December 18:25, `runs6-12-07-run48`; pack F, the SPU kernels on cores
+  0-1, the rest on 4-7; a start as run46's, skin 33.1 C; straight to the tutorial, 4:40).
+  - The deduction was not tested, because its first step did not happen: no core of 0-5 got its
+    deeper idle state while the game ran (0.0 to 0.2% of the time, averaged over the six, from 10 s
+    on), although cores 2-3 had no game thread. Before the game started the same cores were in it
+    60% of the time. So something keeps the whole group out of its deeper state during the game:
+    other threads of the phone on cores 2-3, or a request for short wake-up latency (game mode, the
+    performance-hint session, the system's own) that holds every core of the group in WFI.
+    Which one is not known. `tools/heat.py` gave only the group's average; it now also writes each
+    core's own share (`deep_cpuN`, the last columns), so the next run with it tells the two apart.
+  - Heat against run46 (same skin at the start): level 4 at 0:55 against 1:04, skin peak 50.6 C
+    against 50.5. No better, as the player felt ("felt hotter then cooled off"). CPU 298% of a
+    core against 362%: the kernels did less because they waited, not because less was asked.
+  - The cost, as predicted: the six SPU threads waited 425 to 445 ms a second each for a core;
+    sound whole in 12 of the first 30 s (run45 21, run46 14), median 50 blocks a second from 1:00
+    (76, 65).
+  - The picture held, as predicted: 29.8 to 30 fps median at every clock, 79% of pictures held
+    exactly 8 refreshes. The game's own jobs on the kernels did not hold up the frame.
+  - So for the heat: putting the work on fewer cores does nothing while the cores cannot reach
+    their deeper state at all. What keeps them out is the next question, and it is a reading
+    (the per-core columns, and the phone's latency requests), not a setting to try.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

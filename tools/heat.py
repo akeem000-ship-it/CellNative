@@ -14,6 +14,7 @@
       stays powered: "WFI") and in the deeper idle state; idleN_naps is how often a core
       of the group went idle, per second; clkN_mean_MHz is the clock averaged over the
       time, clkN_floor_MHz the lowest clock the system allows the group right now.
+      After them, deep_cpuN: each core's own share of time in its deeper idle state.
 
   heat.py report LOG [SAMPLES.csv] [--every 60] [--zero EPOCH]
       A table over the run: heat next to load. Heat comes from the log's own [heat]
@@ -199,6 +200,17 @@ def _between(prev, cur):
             out[names[3]] = round(100.0 * deep / all_us, 1)
             out[names[1]] = round(max(0.0, 100.0 - 100.0 * (wfi + deep) / all_us), 1)
             out[names[4]] = round(naps / dt)
+    # Each core's share of time in its deeper idle state (the group's columns above average them,
+    # which hides a core that has no game thread on it). Last columns, so the others keep their places.
+    for core in sorted({c for g in cur["groups"].values() for c in g["cores"]}, key=int):
+        name = "deep_cpu%s" % core
+        out[name] = ""
+        if not dt or dt <= 0:
+            continue
+        states = [k for k in cur["idle"] if k[0] == core and k[1] != 0]
+        if states and all(k in prev["idle"] for k in states):
+            us = sum(cur["idle"][k][0] - prev["idle"][k][0] for k in states)
+            out[name] = round(100.0 * us / (dt * 1e6), 1)
     return out
 
 
@@ -229,7 +241,8 @@ def watch(args):
                     # The columns of what the cores did go last, so the older ones stay
                     # where they were.
                     cols = ["wall", "clock", "game", "status"] + sorted(
-                        k for k in s if k not in ("wall", "game", "status")) + sorted(did)
+                        k for k in s if k not in ("wall", "game", "status")) + sorted(
+                        did, key=lambda k: (k.startswith("deep_cpu"), len(k), k))
                     w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
                     w.writeheader()
                 s.update(did)

@@ -175,3 +175,42 @@ Every run so far has had the CPU profiler on (`CELLNATIVE_PROFILE=1`, about 480 
 second) and most have had a trace writing a file. `docs/heat.md` notes they have never been
 turned off. One run with both off costs nothing and tells us how much of the baseline is the
 measuring.
+
+## A note to whoever is running the tests
+
+Read this file against your own notes (`CLAUDE.md`, `docs/heat.md`) and write one conclusion
+that accounts for every piece of evidence, before running more variations. This file was written
+without the phone, from the notes alone: where it and a measurement of yours disagree, the
+measurement wins. What is wanted is not agreement but a single explanation that nothing in either
+document contradicts.
+
+Two places where the two readings pull in different directions, as of 09:20 on 7 December:
+
+- **The GPU.** This file says the heat is not the GPU: the 75% render scale halved the GPU time a
+  frame and left the thermal picture unchanged once that run's 4 C cooler start is allowed for,
+  and the GPU is clamped to 222 MHz of 1300 within seconds. Your 09:20 update says the same
+  setting took the second minute from 25.5 fps, p95 66 ms and fifteen seconds holding a frame over
+  100 ms, to 29.3 fps, p95 45 ms and no frame over 100 ms. Both can be true at once: the GPU would
+  then be the source of the worst hitches without being the source of the heat. If that is the
+  conclusion, say so plainly, because it means the render scale is worth keeping for pacing while
+  the heat work goes elsewhere entirely.
+- **The sound.** Your morning's work is on what a job costs: the hash skip, the 30 to 34 us from a
+  wake to a job start, a cheaper table scan. This file argues from the freezer run that cost
+  cannot be the limit, since the sound was already short of 188 blocks a second at 76 to 100% of
+  the clock, and 55 to 69% of the traced time is gaps in which nothing was running at all. A job
+  that costs less does not shorten a gap in which it was not running. If you think the freezer run
+  is being read wrongly, say why: that reading is what reorders the whole queue.
+
+What the conclusion should contain:
+
+1. The one explanation you think fits everything, in a few sentences.
+2. For each of the competing explanations, the single measurement that would tell them apart, and
+   **what you expect each explanation to produce** — written down before the run, so the test can
+   fail.
+3. What would change your mind, named specifically.
+4. Which disagreements between the two documents are real, and which are only the two describing
+   different things.
+
+Put it in `CLAUDE.md` where you keep the state, and say in the hourly update that it is there.
+Then run that one test, not a combination: a combination that comes out well tells you nothing
+about which part did it, and there have now been enough combinations.

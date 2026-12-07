@@ -552,7 +552,19 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     little more whole sound at 40 to 90 s and level 4 at 0:47 against 0:31 from the same skin
     temperature, the same CPU load. Once hot the phone held the cores as low as in test 1. One
     run: worth repeating, and worth trying level 1.
-  - Not yet run: test 4 (both), test 5 (pack B, the switch cases).
+  - Test 4, the scale and the clock limit together: no better than test 3 (sound whole in 8 of
+    the first 38 s against 26, level 4 at 0:35, started 1 C warmer). Not yet run: test 5 (pack B).
+- Found in test 3's second timeline window (75 s in, the phone hot): a sound block every 10.8 ms
+  (5.3 allowed), 294 job starts a second against 1,693 cool, while the SPU threads slept more than
+  half of that second. The long "waits" before a job start include the previous job's own run at
+  the cut clock: the jobs themselves have to get cheaper.
+- In the build since 7 December 07:10 (pack C = pack B + this), NOT yet run: an armed kernel no
+  longer hashes reads of more than 256 bytes (a job's input, or the kernel taking a job). With news
+  armed they end in "a job at work, no sleep" whatever the hash says, and hashing them cost about a
+  cycle a byte in every sound job. `SPU_IDLE_HOT_NEWS_HASH_ALL=1` hashes them as before. Compiled
+  with the build's own flags, no warning. Packs: `Documents\CellNative\packs\C.cnpack`; the
+  queue tests it after pack B with the 2.9 GHz clock limit and then the 2.5 GHz one
+  (`BLUS30849.settings.M6-news-cap1.txt`).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

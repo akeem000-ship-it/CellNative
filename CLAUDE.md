@@ -554,6 +554,11 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     run: worth repeating, and worth trying level 1.
   - Test 4, the scale and the clock limit together: no better than test 3 (sound whole in 8 of
     the first 38 s against 26, level 4 at 0:35, started 1 C warmer). Not yet run: test 5 (pack B).
+- Frame times in the tests' second minute on (`[RSX FPS]`, the present calls): test 1 25.5 fps,
+  p95 66 ms, 15 one-second lines with a frame over 100 ms; test 2 (75%) 29.3 fps, p95 45 ms, none;
+  test 3 27.0, 62 ms, 13; test 4 25.3, 57 ms, 2. So the scale removed the long hitches at the
+  present call, yet the player saw "the same, still stuttering": what they see is either later
+  (the compositor; `[RSX shown]` in pack C measures it) or the sound's stutter.
 - Found in test 3's second timeline window (75 s in, the phone hot): a sound block every 10.8 ms
   (5.3 allowed), 294 job starts a second against 1,693 cool, while the SPU threads slept more than
   half of that second. The long "waits" before a job start include the previous job's own run at

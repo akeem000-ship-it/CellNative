@@ -599,29 +599,31 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
 
     | run | window | clock held to (cores 0-5) | sound blocks | sound jobs a block | other jobs | job starts in all |
     |---|---|---|---|---|---|---|
-    | test 1 | logos, 12 s | full | 187 | 101 | 0 | 18,932 |
-    | test 1 | 3D scene, 75 s | 61% | 69 | 172 | 3,600 | 15,489 |
-    | test 2 | logos | 61 to 88% | 188 | 102 | 0 | 19,242 |
-    | test 2 | 3D, 75 s | 61% | 107 | 153 | 0 | 16,411 |
-    | test 3 | logos | 80% (the 2.9 GHz limit) | 187 | 105 | 0 | 19,684 |
-    | test 3 | 3D, 75 s | 61% | 88 | 162 | 3,884 | 18,137 |
-    | test 4 | logos | 80% | 189 | 104 | 0 | 19,608 |
-    | test 4 | 3D, 75 s | 49% | 50 | 178 | 2,886 | 11,804 |
+    | test 1 | logos, 12 s | full | 187 | 100 | 174 | 18,932 |
+    | test 1 | 3D scene, 75 s | 61% | 69 | 153 | 4,900 | 15,489 |
+    | test 2 | logos | 61 to 88% | 188 | 101 | 180 | 19,242 |
+    | test 2 | 3D, 75 s | 61% | 107 | 149 | 501 | 16,411 |
+    | test 3 | logos | 80% (the 2.9 GHz limit) | 187 | 104 | 192 | 19,684 |
+    | test 3 | 3D, 75 s | 61% | 88 | 149 | 5,045 | 18,137 |
+    | test 4 | logos | 80% | 189 | 102 | 293 | 19,608 |
+    | test 4 | 3D, 75 s | 49% | 50 | 155 | 4,036 | 11,804 |
 
-    `spusubmix` is 38 a block in every window. The 3D scene adds kinds of sound job (40 against
-    34: `spumixer`, shelf and pass filters, `spucompressor1`, `spupan3d`) and the game's own jobs
+    `spusubmix` is 38 a block in every window. The 3D scene adds kinds of sound job (42 against
+    36: `spumixer`, shelf and pass filters, `spucompressor1`, `spupan3d`) and the game's own jobs
     (skinning, animation, `module_16E6E00`) on the same six kernels. In test 3 the hops of a
     round trip through the PPU (median, logos at 80% clock against the 3D scene at 61%): the job
     itself 16 against 19 us, event to proxy running 10 against 10, proxy to its post 4 against 3,
     post to a job thread running 8 against 9, job thread running to the next job's start on an
     SPU 37 against 37; the whole round trip 82 against 88. Clocks are from the `[heat]` lines.
+    Recounted the same day with `tools/ftrace_perblock.py`: the first count took some jobs' LS
+    address for the program's index, and gave 153 to 178 sound jobs a block in the 3D windows.
   - **The explanation.** The six kernels start about 16,000 to 19,000 jobs a second, and the
     rate barely moves between about 60 and 100% of the clock, because a job start costs a hand-off
     time that is mostly not computing: the hops above did not lengthen when the clock fell from
     80 to 61%. What decides whether the sound is whole is how many jobs a block needs. The logos
     and menus need about 100 a block, 19,000 a second for 188 blocks, which just fits (whole sound
-    in the first 30 s of every news run). The 3D scene needs 150 to 180 a block, 29,000 to 33,000
-    a second, and the game's own jobs take another 3,000 to 4,000 a second of the same kernels; it
+    in the first 30 s of every news run). The 3D scene needs about 150 a block, 28,000 to 29,000
+    a second, and the game's own jobs take another 4,000 to 5,000 a second (500 in test 2's window) of the same kernels; it
     cannot fit at any clock, and it gets 50 to 107 blocks. Heat cuts into the sound only below
     about half the clock (test 4's window at 49%: 11,800 starts; the freezer run at 27 to 34%:
     31 blocks).
@@ -665,7 +667,7 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     cool start, with the timeline's second window in the 3D scene. If that build also carries
     pack C's changes, the logos window has to be compared with test 3's, not test 1's.
     - Explanation 1 predicts, all four together: schedstat as under 3 above; job starts in the
-      3D window 15,000 to 19,000 a second whatever the clock between 55 and 100%; 150 to 180 sound
+      3D window 15,000 to 19,000 a second whatever the clock between 55 and 100%; 145 to 160 sound
       jobs a block; the round-trip median within 15% of the logos window's.
     - What would change my mind, specifically: a hand-out thread waiting 100 ms a second or more
       (run-queue: test 2 of `docs/next-tests.md`, the cores, comes first); the 37 us step growing

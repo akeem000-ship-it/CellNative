@@ -899,6 +899,30 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would show it is wrong: the sound stopping for good or the game hanging (a node done
     wrong leaves a job that never starts, or one started twice), a `[crash]` line, or the sound
     worse than run45/run46 at the same clock.
+- The short-circuit's run (7 December 18:06, `runs6-12-07-run47`, the core split +
+  `SPU_HANDOFF_SHORT=1`; cool start, straight to the tutorial, 3:15):
+  - The first question answered: the sound's nodes are NOT of the kind it handles. Every 10 s,
+    done here 0; 13,900 to 58,000 events left to the PPU, all as "another kind of node" (the
+    queue's first node does not carry descriptor 0x01A358D8). So the reading of the PPU side was
+    wrong for these nodes, or the descriptor is another one. The run is a third run of the core
+    split, with the short-circuit only looking (reads under the lock-line lock, no writes).
+  - Something new in it: two stretches with no sound at all, 1:30 to 2:00 and 2:28 to 2:49 (no
+    `[audio-feed]` line: not one block with sound in the second), while the sound jobs went on
+    running (`[spu-jobs]`: 135,000 claims in 10 s, `spusubmix` among them). run45 and run46 (the
+    same settings without the short-circuit) had none. The short-circuit's path in this run only
+    read memory and took the lock-line lock for a moment at each event, so it is an unlikely
+    cause, but one run cannot rule it out. Whether the game was paused or in a quiet part is not
+    known. The player heard the sound stop and come back, and found it "not choppy anymore"
+    after; the log shows 26 to 83 blocks of 188 a second then, as before.
+  - The picture: 29.6 to 30 fps median at every clock in the tutorial, 28.1 pictures a second on
+    the screen, 67% held exactly 8 refreshes (run45 88%, run46 77%, counted from 50 s on).
+  - Heat: level 4 at 1:20 (run46 1:04, run45 0:47), skin peak 49.4 C, the lowest of the day; the
+    player: "phone feels cooler than the other runs". The silent stretches and the start
+    temperature (skin 31.5 C) are in the way of reading more into it.
+  - Added at the desk after the run, in the build tree, NOT yet run: with `SPU_HANDOFF_SHORT` on,
+    every 10 s a second line `[spu-handoff] the other kinds, by the queue's first node
+    (descriptor -> function, handle's first word: times)`. The next run with it names the
+    descriptor the sound's nodes really carry, and the lifted function it calls, to read next.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

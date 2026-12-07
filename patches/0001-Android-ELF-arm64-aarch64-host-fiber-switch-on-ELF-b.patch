@@ -4466,7 +4466,7 @@ index 623f285..c22d386 100644
                const uint8_t* m = vm_base + ea;
                fprintf(stderr, "[spu-spin] img=%d pc=0x%05X lr=0x%05X GETLLAR ea=0x%08X x4M; line:"
                                " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n",
-@@ -984,6 +983,1190 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +983,1224 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -4967,6 +4967,25 @@ index 623f285..c22d386 100644
 +static uint32_t s_handoff_desc;
 +static _Atomic unsigned long s_ho_why[HO_N_WHY + 1], s_ho_nodes, s_ho_jobs, s_ho_counts, s_ho_stores;
 +static _Atomic unsigned long long s_ho_said_ns;
++/* The kinds of node left to the PPU as "another kind" (the queue's first node), with the lock-line
++ * lock held: its descriptor at N+8, the function the descriptor names, and the handle's first word. */
++typedef struct { uint32_t desc, fn, h0; unsigned long n; } ho_kind;
++static ho_kind s_ho_kind[8];
++static unsigned long s_ho_kind_other;
++
++static void ho_kind_note(uint32_t q)
++{
++    const uint32_t n = (uint32_t)ho_ld64(q);
++    if (!n) return;
++    const uint32_t desc = ho_ld32(n + 8u);
++    const uint32_t fn = desc ? ho_ld32(desc) : 0u, h0 = ho_ld32(n + 0x20u);
++    for (unsigned i = 0; i < 8; i++) {
++        ho_kind* const k = &s_ho_kind[i];
++        if (k->n && k->desc == desc && k->h0 == h0) { k->n++; return; }
++        if (!k->n) { k->desc = desc; k->fn = fn; k->h0 = h0; k->n = 1; return; }
++    }
++    s_ho_kind_other++;
++}
 +
 +static void spu_handoff_say(void)
 +{
@@ -4982,6 +5001,20 @@ index 623f285..c22d386 100644
 +            w[HO_LEFT_POOL], w[HO_LEFT_LONG], w[HO_LEFT_RACE], w[HO_LEFT_EMPTY], w[HO_N_WHY],
 +            atomic_exchange(&s_ho_nodes, 0), atomic_exchange(&s_ho_jobs, 0), atomic_exchange(&s_ho_counts, 0),
 +            atomic_exchange(&s_ho_stores, 0));
++    ho_kind k[8];
++    unsigned long other;
++    spu_lockline_lock();
++    memcpy(k, s_ho_kind, sizeof k);
++    other = s_ho_kind_other;
++    memset(s_ho_kind, 0, sizeof s_ho_kind);
++    s_ho_kind_other = 0;
++    spu_lockline_unlock();
++    if (k[0].n) {
++        fprintf(stderr, "[spu-handoff] the other kinds, by the queue's first node (descriptor -> function, handle's first word: times):");
++        for (unsigned i = 0; i < 8 && k[i].n; i++)
++            fprintf(stderr, " 0x%08X -> 0x%08X, 0x%08X: %lu;", k[i].desc, k[i].fn, k[i].h0, k[i].n);
++        fprintf(stderr, " others %lu\n", other);
++    }
 +    fflush(stderr);
 +}
 +
@@ -5005,6 +5038,7 @@ index 623f285..c22d386 100644
 +    ho_result r = { 0, 0, 0, 0 };
 +    spu_lockline_lock();
 +    const int why = ho_run(m, q, s_handoff_desc, &r);
++    if (why == HO_LEFT_KIND) ho_kind_note(q);
 +    if (why == HO_DONE) ho_st32(flag, 0);              /* as the proxy does before it takes the queue */
 +    spu_lockline_unlock();
 +    atomic_fetch_add(&s_ho_why[why], 1);
@@ -5657,7 +5691,7 @@ index 623f285..c22d386 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +2201,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +2235,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -5671,7 +5705,7 @@ index 623f285..c22d386 100644
          /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
           * DMA completes synchronously, so the instant the program arms tag
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
-@@ -1072,6 +2258,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1072,6 +2292,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
          { static int s_t = -1; if (s_t < 0) s_t = getenv("SPU_MBOXTRACE") ? 1 : 0;
            if (s_t) fprintf(stderr, "[spu-mbox] INTR grp=0x%X spu=0x%X val=0x%08X\n",
                             ctx->spu_group_id, ctx->spu_id, v); }
@@ -5679,7 +5713,7 @@ index 623f285..c22d386 100644
          if (g_spu_user_event_hook && g_spu_user_event_hook(ctx, v)) break;
          spu_channel_write(&ctx->ch_out_intr_mbox, v);
          if (g_spu_out_mbox_hook) g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, v);
-@@ -1757,17 +2944,25 @@ int spu_have_function(uint32_t addr)
+@@ -1757,17 +2978,25 @@ int spu_have_function(uint32_t addr)
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -5706,7 +5740,7 @@ index 623f285..c22d386 100644
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
-@@ -1808,20 +3003,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1808,20 +3037,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
   *    same address starts with id 0 and takes a fresh one.
   * A verified slot is not re-compared, as without the cache (verify once per
   * load); a store by SPU code into a verified span is not tracked, the same as
@@ -5733,7 +5767,7 @@ index 623f285..c22d386 100644
  static uint32_t s_dcache_next_id;
  static unsigned long long s_dcache_hits, s_dcache_misses, s_dcache_shadow_bad;
  static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
-@@ -1835,6 +3023,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
+@@ -1835,6 +3057,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
      }
      return m;
  }
@@ -5751,7 +5785,7 @@ index 623f285..c22d386 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3045,374 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3079,374 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -6127,7 +6161,7 @@ index 623f285..c22d386 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3422,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3456,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -6159,7 +6193,7 @@ index 623f285..c22d386 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3464,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3498,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -6194,7 +6228,7 @@ index 623f285..c22d386 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +3820,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +3854,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -6209,7 +6243,7 @@ index 623f285..c22d386 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +3856,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +3890,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -6218,7 +6252,7 @@ index 623f285..c22d386 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4148,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4182,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -6227,7 +6261,7 @@ index 623f285..c22d386 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4176,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4210,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -6236,7 +6270,7 @@ index 623f285..c22d386 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4308,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4342,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -6250,7 +6284,7 @@ index 623f285..c22d386 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4539,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4573,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -6259,7 +6293,7 @@ index 623f285..c22d386 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4576,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +4610,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -6289,7 +6323,7 @@ index 623f285..c22d386 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +4906,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +4940,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);

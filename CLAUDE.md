@@ -693,7 +693,19 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
       (a longer audio lead) cannot help while the 3D scene asks for more than the kernels can
       start; it would only hide short dips.
   - The queue of tests from the morning (packs B to D, the clock levels) is a list of
-    variations. By this conclusion it is held until the one test above has run.
+    variations. By this conclusion it is held until the one test above has run. The queue
+    script was stopped on 7 December at 13:00.
+  - The run-queue figure, written the same afternoon, NOT yet run: every 5 s after `[cpu]` a line
+    `[runq] ms a second each thread was ready but had no core (game threads N in all; * hands
+    out jobs): ...`. It lists each thread that waited 1 ms a second or more, and always the
+    threads whose name has `Job` or `Audio` in it, marked `*`. Each entry also gives the ms a
+    second the thread ran. It comes from `/proc/self/task/<tid>/schedstat` in the report thread
+    of `native/android_entry.cpp`; `CELLNATIVE_RUNQ=0` turns it off. If the kernel does not
+    keep the figure, the log says `[runq] no run-queue figures` once.
+    - Copied to the installed `app\native` and to `%LOCALAPPDATA%\CellNative\tools\native`.
+      A convert builds from the second copy; it syncs the first into it at every convert.
+    - Compiled with the build's own flags (no new warning) and linked into the build tree
+      with `ninja`. The build tree is pack C's state, so the next pack is C plus this line.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

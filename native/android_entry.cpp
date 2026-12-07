@@ -664,6 +664,10 @@ static void* cpu_report_thread(void* arg)
     std::set<int> spu_set;                  /* the SPU threads that have theirs */
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
+    const char* const runq_s = getenv("CELLNATIVE_RUNQ");
+    const bool runq = !(runq_s && runq_s[0] == '0');
+    std::map<int, std::pair<unsigned long long, unsigned long long>> rq_last;   /* tid: run ns, wait ns */
+    bool runq_said_none = false;
     struct timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
@@ -674,8 +678,12 @@ static void* cpu_report_thread(void* arg)
         t0 = t1;
         std::vector<std::pair<double, std::string>> rows;
         std::map<int, unsigned long long> now;
-        double total = 0;
+        double total = 0, runq_total = 0;
         std::vector<std::pair<double, int32_t>> busy;
+        std::map<int, std::pair<unsigned long long, unsigned long long>> rq_now;
+        struct RunqRow { double wait; std::string name; double run; };
+        std::vector<RunqRow> runq_rows;
+        bool runq_read = false;
         DIR* d = opendir("/proc/self/task");
         if (!d) return NULL;
         while (struct dirent* e = readdir(d)) {
@@ -719,12 +727,36 @@ static void* cpu_report_thread(void* arg)
                                           k_ok ? "" : " refused: ", k_ok ? "" : strerror(k_err));
                 printf("[cellnative] %s:%s (CELLNATIVE_CORES_SPU, CELLNATIVE_CLOCK_CAP_SPU)\n", name.c_str(), how);
             }
+            /* Run-queue wait (`[runq]`): the second number of schedstat is the time the thread
+             * was runnable but not on a core, in ns. CELLNATIVE_RUNQ=0 turns it off. */
+            if (runq) {
+                snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", tid);
+                fd = open(path, O_RDONLY);
+                if (fd >= 0) {
+                    char sb[96];
+                    ssize_t m = read(fd, sb, sizeof sb - 1);
+                    close(fd);
+                    unsigned long long run_ns = 0, wait_ns = 0;
+                    if (m > 0) { sb[m] = 0; if (sscanf(sb, "%llu %llu", &run_ns, &wait_ns) == 2) runq_read = true; }
+                    rq_now[tid] = { run_ns, wait_ns };
+                    auto rq = rq_last.find(tid);
+                    if (rq != rq_last.end() && wait_ns >= rq->second.second && run_ns >= rq->second.first) {
+                        const double w = (double)(wait_ns - rq->second.second) / 1e6 / secs;   /* ms a second */
+                        const double r = (double)(run_ns - rq->second.first) / 1e6 / secs;
+                        const bool handout = name.find("Job") != std::string::npos || name.find("Audio") != std::string::npos ||
+                                             name.find("Proxy") != std::string::npos;
+                        if (name.compare(0, 3, "cn ") != 0) runq_total += w;
+                        if (w >= 1.0 || handout) runq_rows.push_back({ w, name + (handout ? "*" : ""), r });
+                    }
+                }
+            }
             if (it == last.end()) continue;
             if (pct >= 3.0) rows.push_back({ pct, name });
             if (pct >= 10.0 && name.compare(0, 3, "cn ") != 0) busy.push_back({ pct, tid });
         }
         closedir(d);
         last.swap(now);
+        rq_last.swap(rq_now);
         if (!busy.empty()) {
             std::sort(busy.begin(), busy.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
             std::vector<int32_t> tids;
@@ -746,6 +778,21 @@ static void* cpu_report_thread(void* arg)
             line += item;
         }
         printf("[cpu] total %.0f%% of one core: %s\n", total, line.c_str());
+        if (runq && !runq_read && !runq_said_none) {
+            printf("[runq] no run-queue figures: /proc/self/task/<tid>/schedstat could not be read\n");
+            runq_said_none = true;
+        }
+        if (runq && !runq_rows.empty()) {
+            std::sort(runq_rows.begin(), runq_rows.end(), [](const RunqRow& a, const RunqRow& b) { return a.wait > b.wait; });
+            std::string rl;
+            char ri[128];
+            for (size_t i = 0; i < runq_rows.size() && i < 16; i++) {
+                snprintf(ri, sizeof ri, "%s%s %.1f (ran %.0f)", i ? " | " : "", runq_rows[i].name.c_str(), runq_rows[i].wait, runq_rows[i].run);
+                rl += ri;
+            }
+            printf("[runq] ms a second each thread was ready but had no core (game threads %.0f in all; * hands out jobs): %s\n",
+                   runq_total, rl.c_str());
+        }
         /* Job programs: how many of the game's translated ones have been seen running
          * compiled so far (said when the number changes). */
         if (spu_module_stats) {

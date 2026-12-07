@@ -934,6 +934,28 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     were the game's own (a pause or a quiet part) or chance.
   - Picture and heat as in run45 to run47 (30 fps in the tutorial; nothing in this build changes
     them).
+- Changed by the user before that run: the heat test comes first (7 December evening, written
+  before it runs). Settings: run45/run46's (the core split, no short-circuit), with the six SPU
+  kernels on cores 0-1 instead of 0-3 (`CELLNATIVE_CORES_SPU=0-1`, `CELLNATIVE_CORES=4-7`).
+  Cores 2-3 then have no game thread. Pack F is on the phone (pack E + the kinds line, which
+  prints only with `SPU_HANDOFF_SHORT`), so it is the same code for this run. Cool start,
+  straight to the tutorial. Compared with run45 and run46.
+  - The question (the heat deduction in `docs/next-tests.md`): do two saturated cores and two empty
+    ones make less heat than six cores kept half busy and out of their deeper idle state?
+  - Predictions if the deduction is right:
+    - `tools/heat.py` samples: cores 2-3 in their deeper idle state 50% of the time or more after
+      the first 10 s (with the kernels spread over 0-5, cores 0-5 got 0 to 3%);
+    - level 4 later than run46's 1:04 from a start no warmer, and the skin's peak under run46's
+      50.5 C; the cores held to a higher clock in the tutorial than run45/run46 at the same time
+      after launch.
+  - What it will cost, expected: the sound. Six kernels on two cores wait for a core far more
+    (run45: about 50 to 70 ms a second each on four cores): sound whole in fewer of the first 30 s
+    than run45/run46, and fewer blocks a second in the tutorial at the same clock.
+  - The picture: the renderer stays on 4-7, so 30 fps in the tutorial as in run45/run46. A drop
+    would mean the kernels' lack of cores holds up the frame (the game's own jobs, skinning and
+    animation, run on the same kernels).
+  - What would say the deduction is wrong: cores 2-3 do get their deeper idle state but level 4
+    comes as early and the skin peaks as high: then the cores' idle state is not where the heat is.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

@@ -565,6 +565,15 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   with the build's own flags, no warning. Packs: `Documents\CellNative\packs\C.cnpack`; the
   queue tests it after pack B with the 2.9 GHz clock limit and then the 2.5 GHz one
   (`BLUS30849.settings.M6-news-cap1.txt`).
+- From a sleeping SPU's wake to its job's start (test 3's two timeline windows, cool and hot;
+  `ftrace_wake2job.py` in the session's scratchpad): the job table is fetched 1 to 2 us after the
+  wake, and the job starts 30 to 34 us after that (median; 90% 55 to 76 us). With about 57 jobs to
+  a block of sound that is about 1.9 ms of the 5.3 allowed, spent handing jobs out. Part of it is
+  the scan of the 1,024-entry table (0x3F8F8 to 0x3F938, 11 SPU instructions an entry; the
+  compiled loop is about 50 ARM instructions an entry, roughly 6 to 12 us a scan depending on the
+  clock); the rest is the claim and fetching the job and its program. A native scan in place of
+  the lifted one would save perhaps 5% of a block's time when hot: not done, it would replace
+  game code that cannot be checked without the phone.
 - Packs made on 7 December for the tests after B (all `Documents\CellNative\packs\`): C = B + the
   hash skip + `[RSX shown]` (below); D = A + the hash skip, without the switch cases, built as a
   fallback in case B fails on the phone and to tell the two changes apart. The build tree holds C.

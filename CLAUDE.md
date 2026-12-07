@@ -977,6 +977,37 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - So for the heat: putting the work on fewer cores does nothing while the cores cannot reach
     their deeper state at all. What keeps them out is the next question, and it is a reading
     (the per-core columns, and the phone's latency requests), not a setting to try.
+- Pack F's run (7 December 18:41, `runs6-12-07-run49`; the core split + `SPU_HANDOFF_SHORT=1`,
+  cool start, the tutorial from 1:25, 4:40):
+  - The sound's nodes, named: descriptor 0x01A358F0, whose function is `func_0082C028`, on 46,000 to
+    58,000 events in 10 s (every one but a handful; the rest 0x01A35908 -> `func_0082EA44`). The
+    word at N+0x20 is 0 on them. The prediction (one or two descriptors, 90% or more) held; the
+    descriptor is not the one read from the PPU side.
+  - What `func_0082C028` does (read in the lifted code, called with the node): if the byte at
+    N+0x21 is set, `sys_semaphore_post` (syscall 0x5E) of the semaphore whose id is at N+0x28, by
+    1. Nothing else. Its neighbour `func_0082C060` also sets the byte at N+0x20 to 1 first. So a
+    sound job's end does not release a dependent job: it wakes a PPU thread that waits for that
+    job, and that thread queues the next one. The PPU thread is in the chain by the game's design,
+    and no short-circuit can take it out.
+  - What the runtime could still take out: the proxy's hop. Posting that semaphore from the SPU
+    thread at the kernel's event, instead of the proxy doing it, saves event -> proxy running ->
+    its post (9 + 3 to 4 us median of a 64 to 91 us round trip; about 13 us, 15%). With about 30
+    round trips a block, 0.4 ms of the 10.8 ms a block takes in the tutorial: about 4% more sound.
+    Small. The big steps are the waiting PPU thread's own (post to it running, 7 to 11 us) and
+    from it running to the next job's start on an SPU (28 to 41 us).
+  - The silent stretches of run47 did not come back (none in the tutorial), with the same
+    settings. So they were the game's own or chance, not the short-circuit's looking.
+  - Heat: level 4 never came (level 3 from 1:17), skin peak 46.1 C, the lowest of the day. Yet the
+    cores were held to 31% at 0:50 with the phone at level 0, and to 28 to 61% after: the clocks
+    were limited by something other than the thermal level. Nothing in the settings differs from
+    run47 (level 4 at 1:20, skin 49.4 C). Not explained; one run.
+  - Per-core idle (the new `deep_cpuN` columns, first run with them): cores 0-5 each in their
+    deeper idle state 0.0 to 0.7% of the time, cores 6-7 2 to 68%. Every core of 0-5 had game
+    threads in this run (SPU kernels on 0-3, PPU threads may use 4-5), so it does not yet say
+    whether an empty core of 0-5 would get there; run48's settings with these columns would.
+  - The picture: 27.9 to 30 fps median at most clock levels in the tutorial, one level (61%, 15
+    lines) at 18.9; 28.0 pictures a second on screen, 62% held exactly 8 refreshes. A little
+    under run45/run46.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

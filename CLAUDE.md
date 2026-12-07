@@ -819,6 +819,48 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     the same clock does not improve.
   - Heat is not this test's question (that is `CELLNATIVE_CORES_SPU=0-1`), but the row in
     `docs/heat.md` gets written as always.
+- Test 2, run (7 December 17:22, `runs6-12-07-run45`; one run, a cool start at chip 36.7 C,
+  skin 33.8 C; the player went straight to the tutorial, so the 150 s window caught it: 85 blocks,
+  146 sound jobs a block, 17,270 job starts, at 61% of the clock).
+  - Scored against what was written before it:
+    - a. WRONG, the other way: at full clock in the logos the four hand-out threads waited 281 to
+      402 ms a second together (run44: 101 to 180), the busiest 113 to 184 (the proxy and a job
+      thread). The SPU kernels, alone on 0-3, waited about as before (300 to 400 together) but
+      each less at its peak (53 to 69 against 82 to 154).
+    - b. Held, narrowly: the round trip's median in the logos 64 us (run44 72; predicted under
+      65), post to job thread running at 90% 14 us (17). Most of the gain is in step 5 (job thread
+      running to the next job's start, 28 against 32 us), the SPU side.
+    - The tutorial: the four's wait at the same clock (28%) 424 to 514 against 347 to 527, not
+      under half. Sound blocks at the same clock as run44 (28%: 27 to 84 against 30 to 76; at 61%:
+      75 to 90, as the morning's 3D windows at 61% had 69 to 107). No gain in the sound.
+    - The written refutation fired: the four still wait 100 ms a second or more at full clock. So
+      "the hand-out threads wait because the kernels take their cores" is wrong as stated. With
+      the PPU side held to four cores (it had eight), its threads crowd each other and the
+      renderer.
+  - What this says about `[runq]` itself: the wait it counts and the chain's own hops do not
+    move together. The four waited twice as long in all, yet the hops in the chain (event to proxy
+    running, post to job thread running: 7 to 9 us median) did not lengthen, and the round trip
+    shortened. `[runq]` counts every wake of a thread, and these threads also wake from timed
+    semaphore waits (at most 1 ms each) that are not on the chain. It measures crowding, not
+    the chain's delay. Run44's reading ("the 37 us step and the tails include run-queue wait")
+    is therefore not shown; the hops are the measure of the chain.
+  - Unexpected, and the largest effect in the run: the picture. In the tutorial the game drew a
+    steady 30 fps at every clock level (lowest tenth of the 1-s lines 28.9 to 30.0; run44 at the
+    same 28% clock 25.2, lowest tenth 21.7, and 11.5 to 18 at 43 to 49%). `[RSX shown]` (first time
+    read): 29.9 pictures a second reached the screen, 92% of them held exactly 8 refreshes of 4.17
+    ms (the even pace for 30 fps), against run44's 22.6 a second with 24% held 8 and 60% held 9 or
+    more. No `[RSX FPS]` line in run45's tutorial had a frame over 100 ms.
+    - Why, a guess not a measurement: the renderer (`LoopRender`, `rsx render`) and the PPU
+      threads on 4-7 include the two fastest cores (6-7, up to 4.7 GHz), which the SPU kernels no
+      longer take.
+    - Caveats: one run; it started 5 C cooler; run44 spent its first 2 minutes in the menus (the
+      3D background is GPU-bound) and reached the tutorial at a different point. The comparison at
+      the same clock (28%) is the fairest one and still shows 30 against 25 fps. The player's
+      impression of the run is not recorded yet.
+  - Next, one at a time: the same settings again, to see whether the picture holds (a repeat, not
+    a new setting). Predictions for the repeat: the tutorial at 29 fps or more in the median at
+    every clock level, 85% or more of the pictures held exactly 8 refreshes; the sound as in run45
+    (no gain). If the picture falls back to run44's, run45 was the start temperature or the scene.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

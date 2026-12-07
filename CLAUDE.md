@@ -879,6 +879,26 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     not a default yet: making it one is the user's call. The heat side's own test
     (`CELLNATIVE_CORES_SPU=0-1`) and the hand-off short-circuit (for the sound) are each still to
     run on their own.
+- The next test, written before it runs (7 December evening): the hand-off short-circuit alone on
+  top of the core split. Settings: run45/run46's (`CELLNATIVE_CORES_SPU=0-3`,
+  `CELLNATIVE_CORES=4-7`, news, the 150 s window) plus `SPU_HANDOFF_SHORT=1`; pack E, nothing
+  rebuilt. Compared with run45 and run46. Cool start, straight to the tutorial.
+  - First question, which only a run answers: are the sound's nodes of the kinds it handles? The
+    `[spu-handoff]` lines every 10 s say how many events were done in the runtime and why the
+    rest went to the PPU.
+    - If they are: 50% or more of the events done here. In the timeline, the round trips through
+      the proxy (event, then the proxy's post) fall to half or fewer of run45's in the same
+      window, and the 3D window's median time between a sound job's start and the next one's
+      falls (run45 3D round trip: 91 us median).
+    - If they are not: nearly all left to the PPU under one reason ("another kind of node" or "a
+      PPU call"), nothing else changes, and the run is a control for the two before it.
+  - If they are, for the sound: 10 to 20% more blocks a second in the tutorial at the same clock
+    level than run45/run46 (the estimate was 1.5 to 2 ms of a 10.8 ms block). Not whole sound.
+  - The picture: as in run45/run46 (median 30 fps at each clock level). A drop would be a cost of
+    this change.
+  - What would show it is wrong: the sound stopping for good or the game hanging (a node done
+    wrong leaves a job that never starts, or one started twice), a `[crash]` line, or the sound
+    worse than run45/run46 at the same clock.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

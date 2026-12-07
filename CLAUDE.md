@@ -708,6 +708,9 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
       A convert builds from the second copy; it syncs the first into it at every convert.
     - Compiled with the build's own flags (no new warning) and linked into the build tree
       with `ninja`. The build tree is pack C's state, so the next pack is C plus this line.
+- `docs/next-tests.md` test 5 (sound jobs on the PPU), read at the desk on 7 December: none of the
+  sound plug-ins has a PPU implementation, so no `PS3_PATCH32` line moves one there. The answer and
+  the addresses are under test 5 in that file. Fewer PPU round trips can only come from the runtime.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

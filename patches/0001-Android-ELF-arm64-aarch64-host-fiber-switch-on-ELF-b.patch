@@ -4466,7 +4466,7 @@ index 623f285..c22d386 100644
                const uint8_t* m = vm_base + ea;
                fprintf(stderr, "[spu-spin] img=%d pc=0x%05X lr=0x%05X GETLLAR ea=0x%08X x4M; line:"
                                " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n",
-@@ -984,6 +983,1081 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +983,1190 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -4910,6 +4910,115 @@ index 623f285..c22d386 100644
 +
 +/* A guest write to a line that holds one of the words has just been done (any thread, under
 + * the lock-line lock). */
++/* ===========================================================================
++ * The hand-off short-circuit (SPU_HANDOFF_SHORT; the logic is spu_handoff.h).
++ *
++ * When EA's job kernel (SSX) is about to send its "PPU queue has nodes" event, the nodes on
++ * that queue that only release a job to a list, count something down or store a word are done
++ * here, under the lock-line lock, the way the PPU proxy does them; the kernel is answered as the
++ * event's delivery answers it, and no PPU thread runs. Anything else on the queue, and every
++ * other event, goes to the PPU as before. Off unless SPU_HANDOFF_SHORT is set: 1 is SSX's
++ * descriptor of the handle release (0x01A358D8); any other value is taken as that descriptor's
++ * address. [spu-handoff] in the log every 10 s says what became of the events.
++ * ===========================================================================*/
++static inline uint32_t ho_ld32(uint32_t ea)
++{
++    return __builtin_bswap32(atomic_load_explicit((_Atomic uint32_t*)(vm_base + ea), memory_order_acquire));
++}
++static inline uint64_t ho_ld64(uint32_t ea)
++{
++    return __builtin_bswap64(atomic_load_explicit((_Atomic uint64_t*)(vm_base + ea), memory_order_acquire));
++}
++static inline void ho_st32(uint32_t ea, uint32_t v)
++{
++    atomic_store_explicit((_Atomic uint32_t*)(vm_base + ea), __builtin_bswap32(v), memory_order_release);
++    spu_coh_notify_write(ea);
++}
++static inline void ho_st64(uint32_t ea, uint64_t v)
++{
++    atomic_store_explicit((_Atomic uint64_t*)(vm_base + ea), __builtin_bswap64(v), memory_order_release);
++    spu_coh_notify_write(ea);
++}
++static inline int ho_cas32(uint32_t ea, uint32_t o, uint32_t n)
++{
++    uint32_t e = __builtin_bswap32(o);
++    const int ok = atomic_compare_exchange_strong_explicit((_Atomic uint32_t*)(vm_base + ea), &e, __builtin_bswap32(n),
++                                                           memory_order_acq_rel, memory_order_acquire);
++    if (ok) spu_coh_notify_write(ea);
++    return ok;
++}
++static inline int ho_cas64(uint32_t ea, uint64_t o, uint64_t n)
++{
++    uint64_t e = __builtin_bswap64(o);
++    const int ok = atomic_compare_exchange_strong_explicit((_Atomic uint64_t*)(vm_base + ea), &e, __builtin_bswap64(n),
++                                                           memory_order_acq_rel, memory_order_acquire);
++    if (ok) spu_coh_notify_write(ea);
++    return ok;
++}
++#define HO_LD32(ea)        ho_ld32(ea)
++#define HO_LD64(ea)        ho_ld64(ea)
++#define HO_ST32(ea, v)     ho_st32((ea), (v))
++#define HO_ST64(ea, v)     ho_st64((ea), (v))
++#define HO_CAS32(ea, o, n) ho_cas32((ea), (o), (n))
++#define HO_CAS64(ea, o, n) ho_cas64((ea), (o), (n))
++#include "spu_handoff.h"
++
++static int s_handoff = -1;
++static uint32_t s_handoff_desc;
++static _Atomic unsigned long s_ho_why[HO_N_WHY + 1], s_ho_nodes, s_ho_jobs, s_ho_counts, s_ho_stores;
++static _Atomic unsigned long long s_ho_said_ns;
++
++static void spu_handoff_say(void)
++{
++    const unsigned long long now = spu_host_ns(), was = atomic_load(&s_ho_said_ns);
++    if (was == 0) { atomic_compare_exchange_strong(&s_ho_said_ns, &(unsigned long long){0}, now); return; }
++    if (now - was < 10000000000ull || !atomic_compare_exchange_strong(&s_ho_said_ns, &(unsigned long long){was}, now)) return;
++    unsigned long w[HO_N_WHY + 1];
++    for (unsigned i = 0; i <= HO_N_WHY; i++) w[i] = atomic_exchange(&s_ho_why[i], 0);
++    fprintf(stderr, "[spu-handoff] %.0f s: done here %lu (and %lu with the event still sent); left to the PPU: "
++            "another kind of node %lu, a PPU call %lu, a table or PPU job %lu, a pool %lu, too long %lu, changing %lu, "
++            "empty %lu, not the kernel as read %lu; nodes %lu, jobs queued %lu, counts %lu, stores %lu (SPU_HANDOFF_SHORT)\n",
++            (now - was) / 1e9, w[HO_DONE], w[HO_DONE_EVENT], w[HO_LEFT_KIND], w[HO_LEFT_HANDLE], w[HO_LEFT_JOB],
++            w[HO_LEFT_POOL], w[HO_LEFT_LONG], w[HO_LEFT_RACE], w[HO_LEFT_EMPTY], w[HO_N_WHY],
++            atomic_exchange(&s_ho_nodes, 0), atomic_exchange(&s_ho_jobs, 0), atomic_exchange(&s_ho_counts, 0),
++            atomic_exchange(&s_ho_stores, 0));
++    fflush(stderr);
++}
++
++/* At the kernel's WrOutIntrMbox: 1 when the event was dealt with here (the kernel is answered). */
++static int spu_handoff_try(spu_context* ctx, uint32_t v)
++{
++    if (s_handoff < 0) {
++        const char* e = getenv("SPU_HANDOFF_SHORT");
++        const unsigned long d = e ? strtoul(e, NULL, 0) : 0;
++        s_handoff_desc = d == 1 ? 0x01A358D8u : (uint32_t)d;
++        s_handoff = d ? 1 : 0;
++        if (s_handoff) fprintf(stderr, "[spu-handoff] on: nodes with descriptor 0x%08X are done on the SPU side\n", s_handoff_desc);
++    }
++    if (!s_handoff || (v & 0xFFFFFFu) != 0xC0FFEEu || !vm_base || !ctx->ch_out_mbox.count) return 0;
++    const uint32_t m = ctx->ch_out_mbox.value, q = ctx->gpr[99]._u32[0], flag = ctx->gpr[117]._u32[0];
++    if (q != m + 0x240u || flag != m + 0x24Cu || !mfc_ea_range_committed(m, 0x260)) {
++        atomic_fetch_add(&s_ho_why[HO_N_WHY], 1);
++        spu_handoff_say();
++        return 0;
++    }
++    ho_result r = { 0, 0, 0, 0 };
++    spu_lockline_lock();
++    const int why = ho_run(m, q, s_handoff_desc, &r);
++    if (why == HO_DONE) ho_st32(flag, 0);              /* as the proxy does before it takes the queue */
++    spu_lockline_unlock();
++    atomic_fetch_add(&s_ho_why[why], 1);
++    atomic_fetch_add(&s_ho_nodes, r.nodes);
++    atomic_fetch_add(&s_ho_jobs, r.jobs_queued);
++    atomic_fetch_add(&s_ho_counts, r.counts);
++    atomic_fetch_add(&s_ho_stores, r.stores);
++    spu_handoff_say();
++    if (why != HO_DONE) return 0;
++    (void)spu_channel_read(&ctx->ch_out_mbox);         /* the event's data (M) */
++    spu_channel_write(&ctx->ch_in_mbox, 0);            /* CELL_OK, the answer a delivered event gets */
++    return 1;
++}
++
 +static void spu_hot_news_cb(void* opaque)
 +{
 +    const uint32_t line = (uint32_t)(uintptr_t)opaque;
@@ -5548,7 +5657,7 @@ index 623f285..c22d386 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +2092,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +2201,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -5562,7 +5671,15 @@ index 623f285..c22d386 100644
          /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
           * DMA completes synchronously, so the instant the program arms tag
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
-@@ -1757,17 +2834,25 @@ int spu_have_function(uint32_t addr)
+@@ -1072,6 +2258,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+         { static int s_t = -1; if (s_t < 0) s_t = getenv("SPU_MBOXTRACE") ? 1 : 0;
+           if (s_t) fprintf(stderr, "[spu-mbox] INTR grp=0x%X spu=0x%X val=0x%08X\n",
+                            ctx->spu_group_id, ctx->spu_id, v); }
++        if (spu_handoff_try(ctx, v)) break;
+         if (g_spu_user_event_hook && g_spu_user_event_hook(ctx, v)) break;
+         spu_channel_write(&ctx->ch_out_intr_mbox, v);
+         if (g_spu_out_mbox_hook) g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, v);
+@@ -1757,17 +2944,25 @@ int spu_have_function(uint32_t addr)
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -5589,7 +5706,7 @@ index 623f285..c22d386 100644
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
-@@ -1808,20 +2893,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1808,20 +3003,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
   *    same address starts with id 0 and takes a fresh one.
   * A verified slot is not re-compared, as without the cache (verify once per
   * load); a store by SPU code into a verified span is not tracked, the same as
@@ -5616,7 +5733,7 @@ index 623f285..c22d386 100644
  static uint32_t s_dcache_next_id;
  static unsigned long long s_dcache_hits, s_dcache_misses, s_dcache_shadow_bad;
  static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
-@@ -1835,6 +2913,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
+@@ -1835,6 +3023,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
      }
      return m;
  }
@@ -5634,7 +5751,7 @@ index 623f285..c22d386 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +2935,374 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3045,374 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -6010,7 +6127,7 @@ index 623f285..c22d386 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3312,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3422,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -6042,7 +6159,7 @@ index 623f285..c22d386 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3354,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3464,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -6077,7 +6194,7 @@ index 623f285..c22d386 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +3710,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +3820,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -6092,7 +6209,7 @@ index 623f285..c22d386 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +3746,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +3856,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -6101,7 +6218,7 @@ index 623f285..c22d386 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4038,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4148,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -6110,7 +6227,7 @@ index 623f285..c22d386 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4066,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4176,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -6119,7 +6236,7 @@ index 623f285..c22d386 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4198,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4308,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -6133,7 +6250,7 @@ index 623f285..c22d386 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4429,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4539,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -6142,7 +6259,7 @@ index 623f285..c22d386 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4466,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +4576,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -6172,7 +6289,7 @@ index 623f285..c22d386 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +4796,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +4906,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);
@@ -10768,3 +10885,461 @@ diff --git a/include/ps3emu/ps3_ftrace.h b/include/ps3emu/ps3_ftrace.h
              s->buf = (ps3_ft_rec*)calloc(s->cap, sizeof(ps3_ft_rec));
              if (!s->buf) {
                  fprintf(stderr, "[ftrace] no memory for %u spans\n", s->cap);
+diff --git a/runtime/spu/spu_handoff.h b/runtime/spu/spu_handoff.h
+new file mode 100644
+index 0000000..e1f558e
+--- /dev/null
++++ b/runtime/spu/spu_handoff.h
+@@ -0,0 +1,180 @@
++/* spu_handoff.h -- the hand-off short-circuit (SPU_HANDOFF_SHORT), the logic only.
++ *
++ * EA's job manager (SSX, BLUS30849): when a job ends, its SPU kernel walks the job's dependents.
++ * A plain dependency node it releases itself. Any other node it pushes onto the manager's PPU
++ * queue (M+0x240, the kernel's $99) and sends ONE event (port <byte at 0x1B89874>, value
++ * 0xC0FFEE, data = M). The thread "Job Manager - PPU Proxy" receives it, clears the flag at
++ * M+0x24C, takes the queue and, per node, calls the function its descriptor at N+8 names. The
++ * sound's chain goes that way for nearly every spusubmix: about 30 round trips a block, 80 to 90 us
++ * each (docs/next-tests.md, CLAUDE.md "One conclusion").
++ *
++ * The node kind the sound uses is the "handle" release (descriptor 0x01A358D8 in SSX:
++ * func_011E0C90 -> func_00828EEC with H = N+0x20). By the handle's first word:
++ *   0x80000001  a job dependency: J = [H+8]; [J+0x20] -= 1; at 0, J+0x48 = [H+0x10] (64-bit) and J
++ *               is queued to its manager [J+0x10] (func_0082E5A4) -- what the kernel does itself
++ *               for a plain node (LS 0x3F844..0x3F878, 0x3F678);
++ *   2 or 3      a counter p = [H+4]: if p and [p] != 0, [p] -= 1; when p is 0, [p] was 0 or it
++ *               reaches 0, the word [H+8] is stored at the address [H+0xC];
++ *   1           a PPU function call -- left to the PPU.
++ * Then, for every node, as the proxy (func_0082B110) and the kernel (0x3F6D8) do: N+0..7 becomes
++ * (((N+0 & ~1) + 2) << 32) (the link cleared), N+8 = 0, and when [N+16] is a pool P, [P+0x30] -= 1
++ * and N goes onto P's free list (64-bit head at P: generation in the upper word, link at
++ * N + [P+0x28]).
++ *
++ * All or nothing: the whole queue is read first, and only when every node on it is one of the
++ * kinds above, and every job it would queue goes to a list (not a table, not a PPU job), is the
++ * queue taken and done here. Otherwise nothing is touched and the event goes as before. After
++ * doing them, the event still goes when a queue a job was put on has waiters (the job threads,
++ * posted by the proxy's sweep, func_0082E844) or the manager's idle check is armed (M+0x248).
++ *
++ * The includer provides, all on big-endian guest memory and called with the lock-line lock held:
++ *   HO_LD32(ea), HO_LD64(ea)                 read, host order
++ *   HO_ST32(ea, v), HO_ST64(ea, v)           write (and note the line as written)
++ *   HO_CAS32(ea, old, new), HO_CAS64(...)    compare and swap, 1 when it took (and note the line)
++ * A read-modify-write is always a compare and swap: a PPU stwcx./stdcx. on a line no SPU holds
++ * does not take the lock-line lock.
++ */
++#ifndef SPU_HANDOFF_H
++#define SPU_HANDOFF_H
++
++#include <stdint.h>
++
++#define HO_MAX_NODES 64u
++
++enum {
++    HO_LEFT_EMPTY = 0,      /* nothing on the queue: the event goes as before */
++    HO_DONE,                /* all done here: the event is not needed */
++    HO_DONE_EVENT,          /* all done here, and the event still goes (waiters, idle check) */
++    HO_LEFT_KIND,           /* a node of another kind (a waiter, a plain node, another release) */
++    HO_LEFT_HANDLE,         /* a handle whose first word is 1 (a PPU call) or unknown */
++    HO_LEFT_JOB,            /* a job for a table or a PPU job */
++    HO_LEFT_POOL,           /* a pool whose link offset is not inside the node */
++    HO_LEFT_LONG,           /* more than HO_MAX_NODES nodes, or a loop */
++    HO_LEFT_RACE,           /* the queue kept changing under us */
++    HO_N_WHY
++};
++
++typedef struct ho_result {
++    unsigned nodes, jobs_queued, stores, counts;
++} ho_result;
++
++/* Where a ready job goes, by its type word [J+0x1C], as func_0082E5A4 decides; 0 when it is not a
++ * list this code may push to (a PPU job, or a table). */
++static inline uint32_t ho_job_list(uint32_t job)
++{
++    const uint32_t t = HO_LD32(job + 0x1Cu);
++    const uint32_t m = HO_LD32(job + 0x10u);
++    if ((t & 1u) || (t & 2u) || !m) return 0;
++    return m + ((t & 0x20u) ? 0xA8u : 0x78u);
++}
++
++/* Can node n be done here? Reads only. */
++static inline int ho_node_check(uint32_t n, uint32_t handle_desc)
++{
++    const uint32_t flags = HO_LD32(n);
++    const uint32_t pool = HO_LD32(n + 16u);
++    if (pool) {
++        const uint32_t off = HO_LD32(pool + 0x28u);
++        if (off > 0x3Cu || (off & 3u)) return HO_LEFT_POOL;
++    }
++    if (flags & 1u) return HO_DONE;                   /* no callback: only the release */
++    if (HO_LD32(n + 8u) != handle_desc) return HO_LEFT_KIND;
++    const uint32_t h = n + 0x20u, w0 = HO_LD32(h);
++    if (w0 == 0x80000001u) {
++        const uint32_t j = HO_LD32(h + 8u);
++        if (!j) return HO_LEFT_HANDLE;
++        return ho_job_list(j) ? HO_DONE : HO_LEFT_JOB;
++    }
++    if (w0 == 2u || w0 == 3u) return HO_DONE;
++    return HO_LEFT_HANDLE;
++}
++
++static inline void ho_add32(uint32_t ea, uint32_t d, uint32_t* now)
++{
++    uint32_t o;
++    do { o = HO_LD32(ea); } while (!HO_CAS32(ea, o, o + d));
++    if (now) *now = o + d;
++}
++
++/* Push item onto the list whose 64-bit head is at head_ea, the link at item + link_off. */
++static inline void ho_push(uint32_t head_ea, uint32_t item, uint32_t link_off)
++{
++    uint64_t o;
++    do {
++        o = HO_LD64(head_ea);
++        HO_ST32(item + link_off, (uint32_t)o);
++    } while (!HO_CAS64(head_ea, o, (((o >> 32) + 1u) << 32) | item));
++}
++
++/* The release a node's callback does; returns 1 when a job was queued to a list that has waiters. */
++static inline int ho_node_do(uint32_t n, uint32_t handle_desc, ho_result* r)
++{
++    int waiters = 0;
++    uint64_t o;
++    do { o = HO_LD64(n); } while (!HO_CAS64(n, o, (uint64_t)(((uint32_t)(o >> 32) & ~1u) + 2u) << 32));
++    if (!((uint32_t)(o >> 32) & 1u) && HO_LD32(n + 8u) == handle_desc) {
++        const uint32_t h = n + 0x20u, w0 = HO_LD32(h);
++        if (w0 == 0x80000001u) {
++            const uint32_t j = HO_LD32(h + 8u);
++            uint32_t left;
++            ho_add32(j + 0x20u, 0xFFFFFFFFu, &left);
++            r->counts++;
++            if (left == 0) {
++                const uint32_t q = ho_job_list(j);
++                HO_ST64(j + 0x48u, HO_LD64(h + 0x10u));
++                ho_push(q + 8u, j, 0x28u);
++                r->jobs_queued++;
++                if ((uint32_t)HO_LD64(q + 0x10u)) waiters = 1;
++            }
++        } else {                                       /* 2 or 3: a counter, then a store */
++            const uint32_t p = HO_LD32(h + 4u);
++            uint32_t left = 0;
++            if (p) {
++                uint32_t c;
++                do { c = HO_LD32(p); } while (c && !HO_CAS32(p, c, c - 1u));
++                left = c ? c - 1u : 0u;
++                r->counts++;
++            }
++            if (left == 0) {
++                HO_ST32(HO_LD32(h + 0xCu), HO_LD32(h + 8u));
++                r->stores++;
++            }
++        }
++    }
++    HO_ST32(n + 8u, 0);
++    const uint32_t pool = HO_LD32(n + 16u);
++    if (pool) {
++        ho_add32(pool + 0x30u, 0xFFFFFFFFu, 0);
++        ho_push(pool, n, HO_LD32(pool + 0x28u));
++    }
++    r->nodes++;
++    return waiters;
++}
++
++/* The kernel is about to send its event for manager m, whose PPU queue is at q (m + 0x240).
++ * Returns one of the HO_ values; *r counts what was done. */
++static inline int ho_run(uint32_t m, uint32_t q, uint32_t handle_desc, ho_result* r)
++{
++    for (int tries = 0; tries < 4; tries++) {
++        const uint64_t head = HO_LD64(q);
++        uint32_t n = (uint32_t)head, list[HO_MAX_NODES];
++        unsigned k = 0;
++        if (!n) return HO_LEFT_EMPTY;
++        while (n) {
++            if (k == HO_MAX_NODES) return HO_LEFT_LONG;
++            for (unsigned i = 0; i < k; i++) if (list[i] == n) return HO_LEFT_LONG;
++            const int why = ho_node_check(n, handle_desc);
++            if (why != HO_DONE) return why;
++            list[k++] = n;
++            n = HO_LD32(n + 4u);
++        }
++        if (!HO_CAS64(q, head, ((head >> 32) + 1u) << 32)) continue;      /* (generation+1, empty) */
++        int ev = 0;
++        for (unsigned i = 0; i < k; i++) ev |= ho_node_do(list[i], handle_desc, r);
++        if (HO_LD32(m + 0x248u)) ev = 1;
++        return ev ? HO_DONE_EVENT : HO_DONE;
++    }
++    return HO_LEFT_RACE;
++}
++
++#endif /* SPU_HANDOFF_H */
+diff --git a/runtime/spu/tests/test_spu_handoff.c b/runtime/spu/tests/test_spu_handoff.c
+new file mode 100644
+index 0000000..cc8a2ef
+--- /dev/null
++++ b/runtime/spu/tests/test_spu_handoff.c
+@@ -0,0 +1,266 @@
++/* test_spu_handoff.c -- the hand-off short-circuit's logic (runtime/spu/spu_handoff.h) on a
++ * fake big-endian guest memory, one scenario per kind of node, each checked against what the
++ * PPU proxy's code leaves behind (func_0082B110, func_011E0C90 -> func_00828EEC, func_0082E5A4 ->
++ * func_0082F064, func_00830F04; read in SSX's lifted code, see the header).
++ *
++ * Needs no C library: the number of failed checks is the exit code (0 = all passed), and with
++ * HO_TEST_HOSTED it also prints them. On a PC with no compiler but the NDK's clang:
++ *   clang --target=x86_64-pc-windows-msvc -ffreestanding -c -o t.obj test_spu_handoff.c
++ *   ld.lld -flavor link -entry:mainCRTStartup -subsystem:console -nodefaultlib -out:t.exe t.obj
++ * (with MSYS_NO_PATHCONV=1 under Git Bash), then run t.exe and read its exit code.
++ */
++#include <stdint.h>
++
++static uint8_t mem[0x10000];
++static unsigned notes;
++
++static uint32_t ld32(uint32_t a) { return ((uint32_t)mem[a] << 24) | ((uint32_t)mem[a+1] << 16) | ((uint32_t)mem[a+2] << 8) | mem[a+3]; }
++static uint64_t ld64(uint32_t a) { return ((uint64_t)ld32(a) << 32) | ld32(a + 4); }
++static void st32(uint32_t a, uint32_t v) { mem[a] = (uint8_t)(v >> 24); mem[a+1] = (uint8_t)(v >> 16); mem[a+2] = (uint8_t)(v >> 8); mem[a+3] = (uint8_t)v; }
++static void st64(uint32_t a, uint64_t v) { st32(a, (uint32_t)(v >> 32)); st32(a + 4, (uint32_t)v); }
++static int cas32(uint32_t a, uint32_t o, uint32_t n) { if (ld32(a) != o) return 0; st32(a, n); notes++; return 1; }
++static int cas64(uint32_t a, uint64_t o, uint64_t n) { if (ld64(a) != o) return 0; st64(a, n); notes++; return 1; }
++
++#define HO_LD32(ea)        ld32(ea)
++#define HO_LD64(ea)        ld64(ea)
++#define HO_ST32(ea, v)     (st32((ea), (v)), notes++)
++#define HO_ST64(ea, v)     (st64((ea), (v)), notes++)
++#define HO_CAS32(ea, o, n) cas32((ea), (o), (n))
++#define HO_CAS64(ea, o, n) cas64((ea), (o), (n))
++#include "../spu_handoff.h"
++
++#ifdef HO_TEST_HOSTED
++#include <stdio.h>
++#define SAY(...) printf(__VA_ARGS__)
++#else
++#define SAY(...) ((void)0)
++/* With no C library the compiler may still call these for its own loops. */
++void* memset(void* d, int c, unsigned long long n) { uint8_t* p = d; while (n--) *p++ = (uint8_t)c; return d; }
++void* memcpy(void* d, const void* s, unsigned long long n) { uint8_t* p = d; const uint8_t* q = s; while (n--) *p++ = *q++; return d; }
++#endif
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { fails++; SAY("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
++
++/* The layout of one test world. */
++enum {
++    M = 0x1000,            /* the kernel's manager: PPU queue at M+0x240, flag at M+0x24C */
++    M2 = 0x3000,           /* the sound's manager, owner of the jobs: lists at +0x78 and +0xA8 */
++    POOL = 0x5000,         /* a node pool: free list head at +0, link offset at +0x28, in use at +0x30 */
++    N1 = 0x6000, N2 = 0x6100, N3 = 0x6200,
++    J1 = 0x7000, J2 = 0x7100,
++    CNT = 0x8000, DST = 0x8010,
++    DESC = 0x01A358D8u,    /* only compared, never read */
++    OTHER = 0x01A358F0u,   /* a waiter node's descriptor */
++};
++
++static void clear(void) { for (unsigned i = 0; i < sizeof mem; i++) mem[i] = 0; notes = 0; }
++
++/* A handle-release node that frees job j, on the PPU queue after `next`. */
++static void dep_node(uint32_t n, uint32_t next, uint32_t j, uint64_t v48)
++{
++    st32(n + 0, 4);             /* flags: bit 0 clear */
++    st32(n + 4, next);
++    st32(n + 8, DESC);
++    st32(n + 12, 0);
++    st32(n + 16, POOL);
++    st32(n + 0x20, 0x80000001u);
++    st32(n + 0x28, j);
++    st64(n + 0x30, v48);
++}
++
++static void job(uint32_t j, uint32_t deps, uint32_t type)
++{
++    st32(j + 0x10, M2);
++    st32(j + 0x1C, type);
++    st32(j + 0x20, deps);
++}
++
++static void world(void)
++{
++    clear();
++    st32(POOL + 0x28, 4);
++    st32(POOL + 0x30, 10);
++    st64(POOL, 0x0000000500000000ull);      /* generation 5, empty */
++    st64(M2 + 0x78 + 8, 0x0000000700009990ull);   /* the list holds a job at 0x9990 already */
++}
++
++static void test_release_to_zero(void)
++{
++    world();
++    job(J1, 1, 0);
++    dep_node(N1, 0, J1, 0x1122334455667788ull);
++    st64(M + 0x240, 0x0000003000000000ull | N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE);
++    CHECK(ld64(M + 0x240) == 0x0000003100000000ull);         /* taken: generation + 1, empty */
++    CHECK(ld32(J1 + 0x20) == 0);
++    CHECK(ld64(J1 + 0x48) == 0x1122334455667788ull);
++    CHECK(ld64(M2 + 0x80) == ((0x0000000800000000ull) | J1)); /* pushed: generation + 1 */
++    CHECK(ld32(J1 + 0x28) == 0x9990);                         /* linked to the old first job */
++    CHECK(ld64(N1) == 0x0000000600000000ull);                 /* ((4 & ~1) + 2) << 32, link cleared */
++    CHECK(ld32(N1 + 8) == 0);
++    CHECK(ld32(POOL + 0x30) == 9);
++    CHECK(ld64(POOL) == (0x0000000600000000ull | N1));
++    CHECK(ld32(N1 + 4) == 0);                                 /* the pool's old head (empty) */
++    CHECK(r.nodes == 1 && r.jobs_queued == 1 && r.counts == 1 && r.stores == 0);
++}
++
++static void test_release_not_yet(void)
++{
++    world();
++    job(J1, 2, 0x20);
++    dep_node(N1, 0, J1, 7);
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE);
++    CHECK(ld32(J1 + 0x20) == 1);
++    CHECK(ld64(J1 + 0x48) == 0);                              /* not written before the count is 0 */
++    CHECK(ld64(M2 + 0xA8 + 8) == 0);                          /* not queued */
++    CHECK(r.jobs_queued == 0 && r.nodes == 1);
++}
++
++static void test_list_0x20(void)
++{
++    world();
++    job(J1, 1, 0x20);
++    dep_node(N1, 0, J1, 7);
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE);
++    CHECK(ld64(M2 + 0xA8 + 8) == (0x0000000100000000ull | J1));
++    CHECK(ld64(M2 + 0x80) == 0x0000000700009990ull);         /* the other list untouched */
++}
++
++static void test_left_alone(uint32_t type, uint32_t w0, uint32_t desc, int want)
++{
++    world();
++    job(J1, 1, type);
++    dep_node(N1, 0, J1, 7);
++    st32(N1 + 0x20, w0);
++    st32(N1 + 8, desc);
++    st64(M + 0x240, 0x0000000200000000ull | N1);
++    static uint8_t before[sizeof mem];
++    for (unsigned i = 0; i < sizeof mem; i++) before[i] = mem[i];
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == want);
++    int same = 1;
++    for (unsigned i = 0; i < sizeof mem; i++) if (mem[i] != before[i]) same = 0;
++    CHECK(same && notes == 0 && r.nodes == 0);
++}
++
++static void test_mixed_queue_untouched(void)
++{
++    world();
++    job(J1, 1, 0);
++    dep_node(N1, N2, J1, 7);
++    dep_node(N2, 0, J2, 7);
++    st32(N2 + 8, OTHER);                                      /* a waiter node behind it */
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_LEFT_KIND);
++    CHECK(ld64(M + 0x240) == N1 && ld32(J1 + 0x20) == 1 && notes == 0);
++}
++
++static void test_counter_store(void)
++{
++    /* kind 3: [p] 2 -> 1, no store; kind 2: [p] 1 -> 0, store; kind 3 with p = 0: store */
++    world();
++    dep_node(N1, N2, 0, 0); st32(N1 + 0x20, 3); st32(N1 + 0x24, CNT); st32(N1 + 0x28, 0xAB); st32(N1 + 0x2C, DST);
++    dep_node(N2, N3, 0, 0); st32(N2 + 0x20, 2); st32(N2 + 0x24, CNT + 4); st32(N2 + 0x28, 0xCD); st32(N2 + 0x2C, DST + 4);
++    dep_node(N3, 0, 0, 0);  st32(N3 + 0x20, 3); st32(N3 + 0x24, 0); st32(N3 + 0x28, 0xEF); st32(N3 + 0x2C, DST + 8);
++    st32(CNT, 2); st32(CNT + 4, 1);
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE);
++    CHECK(ld32(CNT) == 1 && ld32(DST) == 0);
++    CHECK(ld32(CNT + 4) == 0 && ld32(DST + 4) == 0xCD);
++    CHECK(ld32(DST + 8) == 0xEF);
++    CHECK(r.nodes == 3 && r.stores == 2 && r.counts == 2);
++    CHECK(ld32(POOL + 0x30) == 7);                            /* all three back in the pool */
++    /* the pool's list: N3 -> N2 -> N1 (pushed in queue order) */
++    CHECK((uint32_t)ld64(POOL) == N3 && ld32(N3 + 4) == N2 && ld32(N2 + 4) == N1 && ld32(N1 + 4) == 0);
++}
++
++static void test_counter_already_zero(void)
++{
++    world();
++    dep_node(N1, 0, 0, 0); st32(N1 + 0x20, 2); st32(N1 + 0x24, CNT); st32(N1 + 0x28, 0x55); st32(N1 + 0x2C, DST);
++    st32(CNT, 0);
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE);
++    CHECK(ld32(CNT) == 0 && ld32(DST) == 0x55);              /* the PPU stores when [p] was 0 already */
++}
++
++static void test_flag_bit_skips_callback(void)
++{
++    world();
++    job(J1, 1, 0);
++    dep_node(N1, 0, J1, 7);
++    st32(N1, 5);                                              /* bit 0 set: no callback */
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE);
++    CHECK(ld32(J1 + 0x20) == 1);                              /* not released */
++    CHECK(ld64(N1) == 0x0000000600000000ull && ld32(N1 + 8) == 0 && ld32(POOL + 0x30) == 9);
++}
++
++static void test_waiters_and_idle(void)
++{
++    world();
++    job(J1, 1, 0);
++    dep_node(N1, 0, J1, 7);
++    st64(M2 + 0x78 + 0x10, 0x0000000100004440ull);           /* a job thread waits on the list */
++    st64(M + 0x240, N1);
++    ho_result r = { 0, 0, 0, 0 };
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE_EVENT);
++    CHECK(ld32(J1 + 0x20) == 0 && (uint32_t)ld64(M2 + 0x80) == J1);   /* done, and the event goes */
++
++    world();
++    job(J1, 1, 0);
++    dep_node(N1, 0, J1, 7);
++    st32(M + 0x248, 1);                                       /* the manager's idle check is armed */
++    st64(M + 0x240, N1);
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_DONE_EVENT);
++}
++
++static void test_empty_and_loop(void)
++{
++    world();
++    ho_result r = { 0, 0, 0, 0 };
++    st64(M + 0x240, 0x0000000900000000ull);
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_LEFT_EMPTY);
++    job(J1, 1, 0);
++    dep_node(N1, N2, J1, 7);
++    dep_node(N2, N1, J1, 7);                                  /* a loop */
++    st64(M + 0x240, N1);
++    CHECK(ho_run(M, M + 0x240, DESC, &r) == HO_LEFT_LONG && ld32(J1 + 0x20) == 1);
++}
++
++static int run_all(void)
++{
++    test_release_to_zero();
++    test_release_not_yet();
++    test_list_0x20();
++    test_left_alone(2, 0x80000001u, DESC, HO_LEFT_JOB);      /* a table job */
++    test_left_alone(1, 0x80000001u, DESC, HO_LEFT_JOB);      /* a PPU job */
++    test_left_alone(0x21, 0x80000001u, DESC, HO_LEFT_JOB);   /* a PPU job on the 0x20 list */
++    test_left_alone(0, 1u, DESC, HO_LEFT_HANDLE);            /* a handle that calls a PPU function */
++    test_left_alone(0, 7u, DESC, HO_LEFT_HANDLE);            /* an unknown handle */
++    test_left_alone(0, 0x80000001u, OTHER, HO_LEFT_KIND);    /* a waiter node */
++    test_mixed_queue_untouched();
++    test_counter_store();
++    test_counter_already_zero();
++    test_flag_bit_skips_callback();
++    test_waiters_and_idle();
++    test_empty_and_loop();
++    SAY("%s: %d failed\n", fails ? "FAIL" : "ok", fails);
++    return fails;
++}
++
++#ifdef HO_TEST_HOSTED
++int main(void) { return run_all(); }
++#else
++int mainCRTStartup(void) { return run_all(); }
++#endif

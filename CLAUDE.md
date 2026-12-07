@@ -414,7 +414,11 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     is not released on the SPU. It is put on a PPU queue ($99) and the PPU gets an event
     (0x3FC78). The sound's jobs belong to the sound's own manager and run on the main
     manager's kernels, so each of them takes that road. It is the game's design, not a
-    fault of the runtime.
+    fault of the runtime. CORRECTED on 7 December, from the PPU side's code: N+8 is not an
+    owner but the function the PPU calls for the node, and `$87` holds the descriptor of the
+    plain dependency release. The kernel releases those itself for any manager: `0x3F678` takes
+    the manager from job+0x10. The sound's nodes are another kind, the handle release; see
+    "The hand-off short-circuit" below.
   - The PPU queues a job for the kernels in `func_0082E5A4`: onto a list
     (`func_0082F064`, a 64-bit store-conditional of the list head at queue + 8) or into
     the table (`func_0082F77C`: the entry first, then one added to the count at
@@ -711,6 +715,46 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
 - `docs/next-tests.md` test 5 (sound jobs on the PPU), read at the desk on 7 December: none of the
   sound plug-ins has a PPU implementation, so no `PS3_PATCH32` line moves one there. The answer and
   the addresses are under test 5 in that file. Fewer PPU round trips can only come from the runtime.
+- The hand-off short-circuit (7 December, at the desk), in the build tree, NOT yet run on the
+  phone. With `SPU_HANDOFF_SHORT=1` (settings file; off when unset), the runtime handles the
+  kernel's "PPU queue has nodes" event itself where it can, instead of the PPU proxy thread.
+  Off, nothing changes.
+  - What the PPU does with those nodes, read in the lifted code (one agent read the PPU side,
+    the kernel side is from `kernel_dis.txt`):
+    - The proxy (`func_00830478`) gets the event (value 0xC0FFEE, data = the manager M). It
+      clears the flag at M+0x24C, takes the queue at M+0x240 (`func_0082B204`), and for each
+      node calls the function at [[N+8]].
+    - The sound's nodes carry the handle release (descriptor 0x01A358D8, `func_011E0C90` ->
+      `func_00828EEC`, handle at N+0x20). With the handle's first word 0x80000001 it is a job
+      dependency: job+0x20 is counted down, and at 0 job+0x48 is set and the job is queued
+      (`func_0082E5A4`). With 2 or 3 it counts a word down and stores a value. With 1 it calls
+      a PPU function.
+    - The job threads are posted only as waiters of the queue the job lands on (`func_0082EFFC`).
+  - What the runtime does: at the kernel's `wrch SPU_WrOutIntrMbox` for that event, under the
+    lock-line lock, it reads the whole queue first.
+    - It proceeds only if every node is a handle release of kind 0x80000001, 2 or 3, and every
+      job it would queue goes to a list (not a table, not a PPU job). Then it does what the PPU
+      does, in the same order, including returning each node to its pool, clears the flag, and
+      answers the kernel's mailbox with CELL_OK. No PPU thread runs.
+    - Otherwise nothing is touched and the event goes as before.
+    - After doing the nodes, the event still goes when the queue a job went to has waiters, or
+      when the manager's idle check (M+0x248) is armed. The proxy then finds its queue empty and
+      runs its sweep, which posts the waiters.
+  - Files: `runtime/spu/spu_handoff.h` (the logic), the call in `runtime/spu/spu_channels.c`
+    (`spu_handoff_try`), and the test `runtime/spu/tests/test_spu_handoff.c`, all in the patch.
+  - Checked without a phone: the test's 15 scenarios (each kind of node, every case left to the
+    PPU, a mixed queue, a loop, counters, the pool, waiters, the idle check) all pass against the
+    memory the PPU's code would leave. A copy with two wrong expectations fails twice, so the test
+    can fail. The integration is compiled with the build's flags (no new warning) and linked into
+    the build tree (so the next pack is C, `[runq]` and this). The test builds on this PC with the
+    NDK's clang and no C library (the commands are in the test's header).
+  - Not checked: that the sound's nodes are of the kinds this handles, and that the jobs go to a
+    list. `[spu-handoff]` in the log every 10 s counts the events done here and why the others
+    went to the PPU: the first run answers both.
+  - What it can give (an estimate, not a measurement): about 30 PPU round trips a block of sound
+    in the 3D scene at 80 to 90 us, against 20 to 40 us for a job handed out on the SPU side, so
+    about 1.5 to 2 ms of the 10.8 ms a block takes there. More sound, not whole sound.
+  - Run it alone, after the one test, not with it: the one test measures the system as it is.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

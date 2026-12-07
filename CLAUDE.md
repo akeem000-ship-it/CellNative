@@ -24,8 +24,19 @@ of the game's PPU and SPU code to C++, plus an HLE runtime and a Vulkan renderer
 | `tools/make_bundle.sh` | builds the source bundle the installer ships (ps3recomp + SDL + glslang) |
 | `installer/installer.nsi` | the Windows installer |
 | `docs/performance.md` | what each version changed and what the logs showed; read the last few entries first |
+| `docs/heat.md` | how hot the phone got in each run and what was loading it; add a row for every run |
+| `tools/heat.py` | `watch` samples the phone's temperatures over USB, `report` puts heat next to load |
 | `docs/HELP-WANTED.md` | open problems |
 | `releases/` | the current installer |
+
+A convert builds from the installed converter's copies, not from this repository: after an
+edit to `native/` or `player/java`, copy the file to the installed `app\native` or
+`app\player\java`. The app's Java is packed as `app\player\classes.dex` (ignored by git here),
+which has to be rebuilt by hand: `tools/build_player_dex.sh` is for a Unix shell with SDK 35;
+on this PC (SDK 36, JDK 21, Git Bash) the same two steps are
+`javac -nowarn -source 8 -target 8 -cp <SDK>/platforms/android-36/android.jar -d classes @sources.txt`
+and `java -cp <SDK>/build-tools/36.0.0/lib/d8.jar com.android.tools.r8.D8 --min-api 26 --lib <that android.jar> --output out @classes.txt`,
+then `out/classes.dex` goes to the installed `app\player\classes.dex`.
 
 The installed converter lives in `%LOCALAPPDATA%\Programs\CellNative` (or where the user put it);
 its working files are in `%LOCALAPPDATA%\CellNative`: `work\<TITLE ID>\` holds the lifted C++, the
@@ -47,6 +58,8 @@ adb pull /sdcard/Android/data/org.cellnative.app/files/logs/BLUS30849.log   # th
 adb pull /sdcard/CellNative/captures/                   # graphics captures (zip per capture)
 adb pull /sdcard/CellNative/profiles/BLUS30849.txt      # CPU profile, when profiling is on
 adb logcat -d | findstr /i "cellnative libmain DEBUG"   # a native crash the app's own handler missed
+python tools/heat.py watch -o heat.csv                  # before the game starts: each sensor's temperature, until the game exits
+python tools/heat.py report BLUS30849.log heat.csv      # heat next to load; its last line goes into docs/heat.md
 ```
 
 Per-game switches go in the app: game page > Troubleshooting > Extra settings, one `NAME=value`
@@ -56,19 +69,524 @@ to the point being tested; say exactly where to go and what to look for.
 Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call waited for the GPU),
 `[RSX gpu]` (GPU time per pass), `[cpu]` and `[prof]` (threads and hot functions),
 `[spu-module]` (job programs running compiled), `[audio-peak]` (0.0000 means silence),
+`[audio-feed]` (blocks of sound the game delivered each second, and the gaps),
+`[heat]` (throttle level, headroom, battery temperature and power, CPU clock limits),
 `[crash]` (signal and backtrace). `docs/sending-a-log.md` is the user-facing version.
 
-## State (December 2026, 0.6.41, SSX BLUS30849 on a Galaxy Z Fold8)
+## State (6 December 2026, 0.6.41 plus work not yet committed, SSX BLUS30849 on a Galaxy Z Fold8)
 
-- Menus, videos and the tutorial's opening run at about 30 fps with sound.
-- Open, blocking: at the tutorial's helicopter jump the game frees a list of objects that holds
-  garbage. Depending on the garbage it hangs (a job thread loops in the heap's free-list insert,
-  `func_00837234`) or dies with a bus error in `func_00728F74` (an atomic decrement of a refcount
-  at a bad address). The caller is `func_00D2B310`: under a mutex it walks a vector of pending
-  items and, for each whose job handle reports finished (`func_00829D5C`: the top 32 bits of the
-  64-bit word at the job differ from the handle's generation), removes it and destroys its lists
-  (`func_00D28FAC`). Either a job is reported finished early or its output is wrong. It happens
-  with the compiled SPU job programs on or off (`SPU_MODULES=0`), and the same bad calls are in
-  logs from 0.6.34, where the game happened to survive them.
-- Open: the menu's 3D background is GPU-bound at about 20 fps (two groups of draws at 21-25 ms).
+- The game runs from the start through the tutorial and onto the first course, with sound. Run
+  once on the phone, 22 minutes, no fault in the log: the tutorial at about 28 fps, the menu's 3D
+  background at 13 fps, the first course at 4 to 5 fps, all on a phone at its "critical" heat
+  level (see below).
+- Fixed, ran on the phone once: the garbage freed at the tutorial's helicopter jump (a hang in
+  `func_00837234`, a bus error in `func_00728F74`, or an SPU thread stopped at pc 0x3128). The
+  runtime allowed 256 semaphores and SSX needs more; `sys_semaphore_create` failed, the game
+  does not check, and every lock whose semaphore was missing let two threads in at once. See
+  `SYS_SEMAPHORE_MAX` in `runtime/syscalls/sys_semaphore.h`; a log now says when a kernel-object
+  table fills (`[sem]`, `[lv2] ... FAILED`).
+- Fixed by a setting, not yet a default: the sound dying 40 to 70 s in. The line
+  `PS3_PATCH32=01B85E1C:1:0` in `/sdcard/CellNative/settings/BLUS30849.txt` makes the sound
+  library's empty sync job a PPU job. Settings in that file are applied after the app's own.
+- Fixed, ran on the phone once: nothing was saved. SSX saves with `cellSaveDataListAutoSave`,
+  which had no handler, so the import was answered "OK" with nothing written and every start
+  began with the tutorial. The log now shows `[cellSaveData] SAVE complete`, and the next
+  start read both save folders back (`LOAD complete`). That start still began with the
+  tutorial, but the save it read was made before the tutorial had been finished; a start
+  after a finished tutorial has not been seen yet.
+- Open, measured: the sound is choppy because the game's own mixer makes too few blocks.
+  `[audio-feed]` in the log counts them each second (188 is all of them): a short burst of
+  blocks, then exactly 14 empty ones, with the game less than one block ahead of playback.
+  One block is a chain of about 57 small SPU jobs, 38 of them `spusubmix` one after another,
+  ending with `spudac`; `SPU_JOB_TRACE=6` writes a timeline of 600 job starts (`[job-trace]`).
+  The mixer is paced by how soon an idle job kernel takes the next job of the chain:
+  - `SPU_IDLE_STICKY=1` (every idle kernel naps, up to 200 us): jobs start about 330 us
+    apart, a block takes 13.8 ms, 74 blocks a second while the phone is cool.
+  - `SPU_IDLE_ONE_HOT=1` (one idle kernel "has the watch" and stays awake, the others sleep
+    up to 2 ms; ran three times): jobs start 35 to 60 us apart and 132 to 173 blocks a second
+    arrive in the first 13 s. It still sounds choppy to the player: every shortfall is a
+    75 ms hole. Two faults were measured in it. The kernel with the watch polls 300,000
+    times a second (46% of the process's CPU samples; SPU load 190 to 320% of a core,
+    against 165 to 225% with sticky). And about 250 times a second nothing starts for 2.0
+    to 2.1 ms, the length of the long sleep, until one kernel that fell asleep among the
+    last wakes: half of the traced time. Why the chain waits for that one kernel is not
+    known.
+  - Ran once, started warm (level 2): a kernel's first sleep after a job lasts 100 us and
+    doubles up to 2 ms (`SPU_IDLE_HOT_FIRST_NAP_US`), one that started a job less than
+    300 us ago does not sleep (`SPU_IDLE_HOT_LINGER_US`), and the kernel with the watch
+    pauses 100 us between looks once nothing has started for 400 us
+    (`SPU_IDLE_HOT_PACE_US`, `SPU_IDLE_HOT_SPIN_US`). The 2 ms stalls were gone and all 188
+    blocks a second arrived from 7 to 14 s: the first whole sound, and the player found
+    the EA video smooth and the sound "almost correct". It costs more, not less: SPU load
+    279 to 385% of a core (with the linger most of the six kernels stay awake while a chain
+    runs, and the watch is never idle long enough to pause), level 4 at 0:20, and the sound
+    fell to 80 to 118 blocks by 0:22 and to 25 after a minute.
+  - Ran once, nobody spinning (`SPU_IDLE_HOT_LINGER_US=0`, `SPU_IDLE_HOT_SPIN_US=0`,
+    `SPU_IDLE_HOT_PACE_US=50`, timer slack 1 us with `SPU_IDLE_HOT_SLACK_NS`): CPU 266 to
+    325% of a core instead of 346 to 491%, the cores cut later (47 to 61% of their clock at
+    1:05 against 32 to 43%), sound 137 to 188 blocks a second in the first 16 s (not whole:
+    8 to 16% of the time goes in 250 to 700 us waits for a sleeping kernel, `[spu-hot]`
+    counts them) and 40 after a minute against 25. Level 4 still came at 0:27. These
+    settings are the baseline of the heat tests below.
+    Not yet run: a first sleep of 30 us (`SPU_IDLE_HOT_FIRST_NAP_US=30`).
+  - `PS3_SEM_SHORT_US=250` (the game's PPU job threads sleep "for at most 1 ms" on a
+    semaphore; this shortens it): ran twice, no gain (146 blocks a second against 144 at 2
+    to 10 s). `PS3_SEM_STATS=1` counts those waits (`[sem-timed]`). Read in the lifted
+    code: the sound's job manager has one PPU thread ("Audio Job Thread") and no SPU
+    threads of its own, its DSP jobs run on the main manager's six SPU kernels, and a job
+    thread's semaphore is posted only by a "wake them all" call (`func_0082AA10`).
+  - In every mode the mixer falls to 40 to 50 blocks a second once the phone cuts its cores
+    to 21-28% of their clock (30 to 60 s after launch, even on the title screen at heat
+    level 1 or 2).
+  The logo videos stutter with the sound: a screen recording shows 11 to 18 changed pictures
+  a second in the EA logo, in bursts, while the phone was still cool and the log said 30 fps.
+- Open, the main problem now: heat. `docs/heat.md` has ten things to try, one at a time, and
+  how a test run is done. Ten seconds after launch the phone is at level 4 and stays
+  there, with the cores held to about a quarter of their clock and the GPU to a sixth; picture
+  and sound are choppy. Most of the load is the six SPU job kernels (about four cores). What is
+  measured, and what has been tried, is in `docs/heat.md`. `SPU_IDLE_STICKY=1` (with
+  `SPU_IDLE_POLLS=16`, `SPU_IDLE_SPIN_US=40`, set in the settings file) halved the SPU load
+  and total CPU went from about 520% to 380% of a core, but level 4 still comes within a
+  minute and it looks and sounds the same to the player.
+  Heat tests so far (6 December, one run each, against the "nobody spinning" run; results
+  and every run's numbers are in `docs/heat.md`):
+  - No performance-hint session (`CELLNATIVE_ADPF=0`): level 4 at 0:35 as before. The phone
+    was 2 to 3 C cooler, but it had started 3 to 4 C cooler. Not told apart.
+  - The phone's game mode "standard" instead of "performance" (`adb shell cmd game mode
+    standard org.cellnative.app`; put back to `performance` afterwards): level 4 at 0:35 as
+    before; skin 48.5 C at its peak against 51.9 from the same start, cores held to 37 to
+    55% in the second minute against 24 to 34%, the same sound and frame rate. Whether that
+    is more than run-to-run spread is not known: the baseline has run once.
+  - Sustained performance mode: not run. The phone says it has none (`adb shell cmd overlay
+    lookup android android:bool/config_sustainedPerformanceModeSupported` answers false).
+    The switch is in the app (`CELLNATIVE_SUSTAINED=1`, `GameActivity.java`).
+  - The game's threads off cores 6 and 7 (`CELLNATIVE_CORES=0-5`, in
+    `native/android_entry.cpp`; every game thread showed cores 0-5 in `/proc`): level 4 at
+    0:50 against 0:35 in the one run that started as cool, cores held to 47 to 61% in the
+    second minute against 42 to 55%, sound after a minute 40 to 54 blocks against 29 to 49.
+    A small gain at most.
+  - Fewer looks by the idle kernels (`SPU_IDLE_POLLS=4` instead of 16): too few. Sound 47 to
+    52 blocks a second from the first second (the player: "its worse"), the time in gaps
+    between job starts doubled. CPU halved (126 to 168% of a core in the first minute) and
+    the phone stayed at level 0 to 2 through the videos and menus, then went to level 4 at
+    1:19, within 15 s of the tutorial's 3D scene starting. So the looks cannot simply be
+    cut (a sleeping kernel has to be woken when there is a job for it), and the 3D scene
+    alone (CPU 235 to 256%, GPU 20 to 23 ms a frame) takes the phone to level 4.
+  - A clock limit of the app's own (`CELLNATIVE_CLOCK_CAP=40`: a `sched_setattr`
+    utilisation clamp on the game's threads, see `parse_cores` in
+    `native/android_entry.cpp`): refused by the phone, "Operation not permitted". An app
+    cannot cap its own clock here. `CELLNATIVE_CORES_SPU` (a core list for the SPU threads
+    only) is in the same build and has not run.
+  - A run is comparable only from the same start: wait for the sampled chip (`t_AP`) at
+    37.5 C and skin sensor (`t_SKIN`) at 36 C or less. The thermal service's SKIN reading
+    never shows less than 37.9 C.
+  - The baseline has run twice from about the same start: level 4 at 0:27 to 0:35 in both,
+    but in the second minute the cores were held to 24 to 61% in one and 56 to 88% in the
+    other, with 33 to 47 sound blocks a second against 51 to 69. The first three tests
+    above do not beat that spread.
+  - Where the CPU goes in the baseline (`[prof]`, share of all samples): the job kernels'
+    table scan (`spu_func_0003F8F8` and `spu_func_0003F930`, a loop over 8-byte entries of
+    a table in local store, one lifted function per half of the loop body) 13 to 23%,
+    `spu_idle_after_cmd` 8 to 14%, the SPU interpreter (`spu_step`,
+    `spu_interp_run_until`: 107 of 354 job programs have run compiled) 4 to 8%. Each
+    kernel runs about 112,000 MFC commands a second, about 50 for every sleep.
+  - Link to Windows switched off in the phone's settings: no effect (level 4 at 0:35, the
+    same sound and CPU). `top` during a run: the game 340% of a core, the rest of the phone
+    about 130% between them (`system_server` 27, `surfaceflinger` 20, the display composer
+    17, Samsung's game service `gos` 13, `audioserver` 10).
+  - The job kernel built as whole functions (`CELLNATIVE_SPU_MERGE=1` in the converter's
+    environment: the title's own SPU images are lifted with `--merge-chunks`,
+    `-DPS3RECOMP_SPU_MERGE_CHUNKS=ON`; the job programs were already built that way), ran
+    once: the table scan is one function with a loop (`spu_func_0003F8C8`) and took 250 to
+    290 profile samples in 10 s against 940 to 1,090, the process 427 samples a second in
+    the first 40 s against 499, the SPU threads 131% of a core in the first 20 s against
+    170 to 174%. Level 4 at 1:05 against 0:27 to 0:35, cores at full clock until 0:50.
+    Sound and frame rate as before, no fault in 2 minutes. This is the build on the phone;
+    every convert has to set the variable again or the next build goes back. It needed
+    one fix in `tools/spu_program_pipeline.py` (in the patch): a merged function may run
+    across two executable sections that touch, which the pipeline refused ("generated
+    function extends beyond executable ranges"), leaving the image unregistered. Without
+    the variable the generated file is byte-identical to before.
+    Busiest after it (`[prof]`): `spu_idle_after_cmd` 11% of all samples in the first
+    40 s and 6% in the tutorial, the SPU interpreter 8%, `syscall` in the PPU "Job
+    Manager" thread 6% early.
+  - A frame cap of 20 (`PS3RECOMP_FPS_CAP=20` in the settings file, on the merged build),
+    ran once: level 4 at 1:13 from a start 7 C cooler, against 1:05, so no real delay. In
+    the tutorial CPU 254% of a core against 320%, the cores held to 49 to 100% against 24
+    to 77%, sound 73 to 78 blocks a second against 48 to 54. The player: not slow motion,
+    less smooth, still stuttering.
+  - What the samples say about the heat itself: the cores run at 3.2 to 3.6 GHz (0-5) and
+    3.6 to 4.3 GHz (6-7) from the first second whatever the load was (126 to 320% of a
+    core), and the skin sensor climbs about 15 C in the first minute to the 47 to 48 C
+    where level 4 begins, from any start. So when level 4 comes says little; what counts
+    is the power the game draws at full clock. The phone has two switches that limit the
+    clocks, neither tried: the performance profile "Light" (`settings get global
+    sem_low_heat_mode`, 0 now) and power saving's "limit CPU speed to 70%"
+    (`restricted_device_performance`). Its `background` CPU group is limited to 17% and
+    `midground` to 20% (`/dev/cpuctl/*/cpu.uclamp.max`), but only the system may put
+    threads there.
+  - The sound, from the job timeline: a block is about 57 jobs one after another, and a
+    kernel that runs them back to back starts one every 80 to 95 us. That is 4.5 ms of
+    work for 5.3 ms of sound at full clock, so the mixer cannot keep up once the clocks
+    are cut, whoever wakes whom. Each job has to get cheaper.
+  - One run's own profile: `/sdcard/CellNative/profiles/BLUS30849.txt` adds up over all
+    runs; pull it before and after a run and take the difference. For the frame-cap run:
+    SPU threads 59% of all samples; `spu_step` and `spu_interp_run_until` 10.3%,
+    `spu_idle_after_cmd` 7.7%, the lookups between lifted blocks (`spu_lookup`,
+    `spu_lifted_lookup*`, `spu_indirect_branch`, `spu_drain_call`, `spu_overlay_note_get`)
+    6.8%, the scan 3.3%, `sched_yield` 2.3%, `spu_module_claim` 2.0%. The sound chain's
+    programs all run compiled; a `[spu-module] ... left to the interpreter` line is a
+    candidate that did not match, not a failure. `SPU_INTERP_STATS=10` (settings file)
+    prints every 10 s which code the interpreter ran.
+  - Why the interpreter runs (one run with `SPU_INTERP_STATS=10`): 2 to 3 million
+    instructions a second, nearly all in `spusubmix`, `spumixer`, `spugain` and `spusend`.
+    A job program's main routine is reached only through a pointer, and it opens with a
+    branch-and-link to its own next instruction, so the function finder began a function
+    there and the opening stretch before it (`spusubmix` 0x18F8 to 0x1970) belonged to
+    nothing: every job started in the interpreter. Fix, ran once: `_gap_functions` in
+    `tools/spu_raw_modules.py` (in the patch) makes a function of code between two
+    functions that belongs to neither, unless it decodes to `stop` or to nothing (data).
+    For SSX: 1,538 more functions in 327 of the 354 programs, all 354 still translate, and
+    a program whose lift fails with them is lifted again without. The convert recompiled
+    all 354 programs (18 minutes). In the run `spusubmix` was gone from the interpreter's
+    list, and nothing else got better: the sound was as before (the player: "still choppy
+    and can barely understand the announcer"), and the interpreter ran 5 to 11 million
+    instructions a second in the tutorial.
+  - Found in that run and fixed, ran once: the runtime's table of job-program entries
+    (`SPU_MODULE_KEYS` in `runtime/spu/spu_channels.c`) held 32,768 and SSX's programs
+    have about 50,400, so every program from the 232nd of 354 on had no entry in it, was
+    never recognised in local store and ran interpreted, with no line in the log. The gap
+    functions had moved that edge forward over three programs the tutorial uses
+    (`firstorderlowpass...filtermodifier_exec`). The table now holds 131,072; the log
+    says `[spu-module] 354 job programs registered with 50441 entries`, and `the entry
+    table is FULL` if it ever fills again.
+  - Found (a 55 s run on battery, `[spu-drain]` and `[interp-trace]` in its log): why the
+    main routines of `spugain`, `spusend` and `spumixer` ran interpreted although they
+    are compiled. The sound programs call each other: several sit in local store at
+    once, each at its own place, and the mixer calls a routine of each plug-in through a
+    pointer (`bisl`), once per pass of its loops. Translated relocatable code adds
+    `ctx->reloc_delta` to its addresses; looking up a callee in another program sets
+    that to the callee's placement; and the call sequence worked out the return address
+    it then waits for AFTER the callee had run, so with the callee's placement. The
+    drain (`spu_drain_call`) saw the callee back at the real return address, which is in
+    the middle of a function, and restarted dispatch: every host frame of the thread
+    dropped and the caller went on in the interpreter. 41,000 to 81,000 calls a second
+    ended that way (`[spu-drain]` counts them every 10 s; its first lines show the two
+    addresses 0x3800 apart). Fix in `tools/spu_lifter.py` (`_ret_pc`, in the patch): the
+    return address comes from the placement the call bracket saved (`_rd`). The convert
+    translates and compiles all 354 programs again (18 minutes). Ran once (5:50, no
+    fault): 22,000 to 88,000 lost calls in 10 s against 331,000 to 810,000, the
+    interpreter at 1.1 to 3.4 million instructions a second against 2.7 to 17.5, a sound
+    job about 40 us against 66 (median time between job starts, both under the probe's
+    clock limit), sound in the logos and menus 143 to 152 blocks a second against about
+    110. The calls still lost are another kind: `a call that returns to 0x3FB80 is at
+    untranslated LS 0x00180` (a job program's start-up code at its first run).
+  - Still interpreted after that, by what the trace shows: the targets of jump tables
+    inside a function. Every sound program carries the same helper at 0x1030, which
+    jumps through a table to case code at 0x10DC and the like, ten or more times a job
+    (`[interp-trace] ... @010DC ... depth=1 waiting=...`: interpreted inside the call,
+    the caller keeps its frame), and the video decoder has `vp6_spu_code` 0xF9C0 (34,000
+    entries a second in the video before the tutorial). Not fixed: those addresses would
+    have to be registered as entries (the lifter's `--extra-funcs`).
+    `SPU_INTERP_TRACE=<start of a program's name>` logs 40 interpreter entries in a row,
+    three times a run. `SPU_DRAIN_INTERP=1` (interpret in place at a restart; off, and
+    not ready: a `stop` met while it interprets goes on to a restart instead of back to
+    the driver) was written before the cause was known and is not needed for it.
+  - The phone's "Light" performance profile (`adb shell settings put global
+    sem_low_heat_mode 1`, 0 again afterwards), ran once: no help. It limits the cores to
+    88% and 72% of their clock only while no game runs; in the game they were at full
+    clock again. It makes the phone throttle earlier instead (level 4 at 0:34 with the skin
+    sensor at about 40 C instead of 47 to 48 C), and the sensor still reached 50.4 C.
+  - What other projects do: GameNative 1.2.0 limits the clocks on Galaxy phones through
+    Samsung's Galaxy Performance SDK (`com.samsung.sdk.sperf`: `CustomParams.add(
+    TYPE_CPU_MAX or TYPE_GPU_MAX, level 0 to 4, timeout)`, `PerformanceManager.start`; it
+    needs the INTERNET permission). That is the clock limit this phone refused when the app
+    asked the kernel. Not tried: the jar's licence is accepted by a click at Samsung's
+    download page, forbids passing the SDK on and wants Samsung's key signing before an app
+    with it is distributed, so the jar may be used on the user's PC but never goes into
+    this repository or the installer. Details in `docs/heat.md`, "Besides the ten".
+    It is not needed: the phone carries the SDK itself (`/system/framework/perfsdk.jar`,
+    the `perfsdkserver` daemon running, its native library in the phone's list of public
+    libraries), and Samsung's sample loads it from there. `player/java/.../ClockLimit.java`
+    does the same by name, so nothing of the SDK is in the app. In the build, NOT yet run:
+    `CELLNATIVE_SPERF_CPU_MAX` and `CELLNATIVE_SPERF_GPU_MAX` (a level 0 to 4),
+    `CELLNATIVE_SPERF_MS`, and `CELLNATIVE_SPERF_PROBE=1`, which asks for each CPU level
+    in turn and logs the clock limits the cores then show (`[clock-limit]`).
+    The app's Java side used to write its lines to file descriptor 1 and none of them
+    ever reached a game log; `logLine` in `GameActivity.java` now appends to the log file
+    itself and writes to logcat (tag `CellNative`), and the lines are there.
+    The probe's answer (ran once): the service accepts every request, and a CPU level
+    limits the clocks to 1996, 2496, 2899, 3187 and 3398 MHz of 3628 on cores 0-5 for
+    levels 0 to 4, and to 1977, 2438, 2880, 3398 and 3859 MHz of 4742 on cores 6-7. So
+    `CELLNATIVE_SPERF_CPU_MAX=1` is a clock limit of 2.5 GHz. A run with a fixed level
+    has NOT been done. With the service connected the GPU's limit read 222 to 282 MHz
+    of 1300 (in one run for 70 s); whether that is the service's doing is not known.
+  - The log on the phone is the last start's only: a second start before the pull loses
+    the first run's log (it happened to the first probe run).
+  - In the app, NOT yet run: `CELLNATIVE_ADPF_EFFICIENT=1` calls
+    `APerformanceHint_setPreferPowerEfficiency` on the hint session (Android 15 and later;
+    `adpf_prefer_efficiency` in `native/android_entry.cpp`, the log says `[adpf] ...
+    power efficiency: accepted` or why not). `docs/heat.md` has a second list of things
+    to try (items 11 to 20), with what was read for it.
+  - `tools/heat.py watch` now also records what the cores did between two samples (its
+    last columns; the older columns keep their places): the share of time running, dozing
+    (`idleN_wfi`) and in the deeper idle state (`idleN_deep`), how often a core went idle
+    (`idleN_naps`), the clock averaged over the time and the clock floor. Read on the
+    phone: a core's deeper idle state needs a stop of 560 us or more (cores 0-5; 686 us on
+    6-7), so the job kernels' sleeps of 50 to 200 us leave their cores dozing at the full
+    clock's voltage. How much of the run that is has NOT been measured yet; the next run's
+    samples show it. `/proc/sys/walt` (the scheduler's boosts) is not readable over USB.
+- A run in a freezer (6 December, on battery, 5:50; the user's idea): the phone went to
+  level 0 with headroom down to 0.24, and the tutorial's sound stayed at 80 to 100 blocks
+  a second, the same with the cores at 76% of their clock as at 100%. So cooling the
+  phone from outside does not make the sound whole, and between 60 and 100% of the clock
+  the sound is not limited by the clock. A freezer also adds a limit of its own: as the
+  battery fell below 11 C the phone held the cores to 61%, 49% and at the end 34% and 27%
+  (sound 31 blocks a second), all at heat level 0.
+- Where a block of sound's time goes now (the job timeline of that run): the jobs come in
+  groups, a `spumixer` and a few `spusubmix`, with 200 to 440 us of nothing between two
+  groups: 65 gaps of 150 us or more made 55% of the traced time. A block took 5.4 to
+  12.7 ms where 5.3 are allowed. The game writes 8 to 12 blocks ahead of playback when it
+  keeps up, and when that lead is used up it starts again behind a hole of 14 blocks; the
+  blocks heard are 188 times the mixer's speed.
+- Ran once (2:50, on USB, no fault), no gain: `SPU_IDLE_HOT_LINGER_LAST=1` with
+  `SPU_IDLE_HOT_LINGER_US=400` (of the kernels that have just run a job only the one that
+  started the last job stays awake). Sound 128 to 156 blocks a second in the logos and
+  menus and 57 to 96 in the tutorial, as before; CPU 223 to 298% of a core; level 3 at
+  0:57 and level 4 at 2:20 from a cool start (skin 29.5 C). The player: sound still
+  choppy, gameplay getting smoother. What it showed:
+  - Waking a PPU job thread is not the delay: `[sem-timed]` now says how long after a
+    post the waiter ran again, 14 to 32 us on average (170 to 390 of 17,000 to 41,000 in
+    10 s took 200 us or more).
+  - A kernel that is awake and looking still gets the next `spusubmix` only 100 to 130 us
+    after it started the last one (median 131 us from one `spusubmix` start to the next
+    start, on the same kernel too), while small jobs that are handed out together start 5
+    to 8 us apart. And there are still gaps of 300 to 750 us in between: 183 gaps of
+    150 us or more were 69% of the traced 89 ms, a block took 6.3 to 10 ms. So the wait is
+    for the job to be handed out, not for a kernel to wake. What hands it out is not known.
+  - `[sem-timed]` counts about 4,100 posts a second on each PPU job thread's semaphore,
+    about as many as there are `spusubmix` jobs.
+- The hand-over, measured (one run of 1:35, one second of the logos from 12 s, 12,673 job
+  starts, 126 blocks of sound): `PS3_FTRACE` (the runtime's span timeline, written to a
+  file) now also records job starts by SPU thread, an idle kernel's looks, sleeps and
+  pauses, who woke whom, timed semaphore waits and posts by semaphore (with
+  `PS3_SEM_STATS=1`) and event-queue pushes, and `PS3_FTRACE_AGAIN_S` gives a second
+  window in the same run (`include/ps3emu/ps3_ftrace.h`, in the patch). Settings:
+  `PS3_FTRACE=12:1:/sdcard/CellNative/profiles/ftrace-BLUS30849.txt`,
+  `PS3_FTRACE_AGAIN_S=75`, `PS3_FTRACE_MIN_US=0`, `PS3_FTRACE_CAP=1500000`; the second
+  window's file ends in `.2`, the log has one `[ftrace-job] index name` line a program.
+  What it showed:
+  - The mixer goes from an SPU job to a PPU thread and back for nearly every `spusubmix`:
+    the kernel that ran the job pushes an event (queue 0, data 0x2000 + its SPU number),
+    the thread "Job Manager - PPU Proxy" receives it and posts the semaphores of "Job
+    Thread 0" and "Job Thread 1" (184 and 185; the call at 0x82B1C0), and 16 to 25 us
+    after one of them runs the next job starts on an SPU. 3,845 such round trips in the
+    second, 69% of the time between job starts; jobs handed out together start 19 us
+    apart on average (8,294 of them, 15% of the time).
+  - A round trip, median: the job itself 17 us, event to proxy running 9, to the post 2,
+    post to job thread running 9, job thread running to the next job start 44 (75% 74,
+    90% 401). That last step was 48% of all the time.
+  - The last step by what the SPU that took the job had been doing: awake and looking
+    41 us (2,689 times); just woken from a sleep 55 us, 75% 149, 90% 486 (862); the SPU
+    with the watch after a pause 365 us, 75% 413 (303). The watch paused after every
+    single look: awake 1 us between two pauses of 59, and a pass over the job table is
+    five or six looks. The same fault is in most of the waits that had no event in them.
+  - In the build, NOT yet run: `SPU_IDLE_HOT_PACE_ROUND=16` (that many looks between two
+    pauses of the watch; 1 is as before).
+  - Not captured: the tutorial (the run ended before the second window). Scripts for a
+    timeline file, in the session's scratchpad only: `ftrace_handover.py FILE LOG
+    summary|block N|gaps`, `ftrace_hops.py FILE LOG`, `ftrace_longgaps.py FILE LOG`.
+- The job kernel, read in its own code (6 December, with the phone away; none of this
+  comes from a run):
+  - Its image is `spu_d3347d61...` under `work\BLUS30849\build-android\generated_spu\`.
+    The `code.bin` there begins at LS 0x80, not at 0: an address is the file offset plus
+    0x80 (the first disassembly made here was 0x80 off, and its "code that overwrites its
+    own data" was the sign). In the scratchpad: `kdis.py TOOLS code.bin FROM TO 80`,
+    `kernel_dis.txt`.
+  - An idle kernel loops from LS 0x3F018 to 0x3F11C and reads four words of main memory
+    each pass, each with a plain 128-byte GET (the routine at 0x3F430): a stop flag
+    (address in $114), the number of jobs in the job table ($113; the table, at $112, is
+    fetched and scanned only while that count is not 0), and the first job of two job
+    lists ($116). Nothing else gives it work. It never blocks, and the hook it has for
+    something to run when idle ($90) is never set: on a PS3 it spins.
+  - Why the mixer goes through the PPU: when a job ends the kernel walks the job's
+    dependents (0x3F7B0), and one whose owner is not this kernel's own job manager ($87)
+    is not released on the SPU. It is put on a PPU queue ($99) and the PPU gets an event
+    (0x3FC78). The sound's jobs belong to the sound's own manager and run on the main
+    manager's kernels, so each of them takes that road. It is the game's design, not a
+    fault of the runtime.
+  - The PPU queues a job for the kernels in `func_0082E5A4`: onto a list
+    (`func_0082F064`, a 64-bit store-conditional of the list head at queue + 8) or into
+    the table (`func_0082F77C`: the entry first, then one added to the count at
+    queue + 4). Its `cellSpursReadyCountStore` calls (stub `func_013A73C4`) are for a job
+    manager that runs under SPURS, which SSX's does not.
+- `SPU_IDLE_HOT_NEWS=1`, ran once (6 December 20:28, 3:10, on USB, started warm, no fault
+  in the game), as first written and with a fault of its own:
+  - Sound: all 188 blocks a second in 17 of the first 39 seconds and 132 to 178 in the
+    others (101 to 169 the run before), 86 to 188 until 1:20, 23 to 79 in the tutorial
+    with the phone at level 4 and the cores held to 21 to 43%. The timeline's second
+    from 12 s: 19,125 job starts against 12,673; a round trip 78 us at the median, 91 at
+    75%, 131 at 90% (91, 168 and 465 before); a job left to an SPU that was looking
+    started 26 us later. The player's impression of this run is not known.
+  - The fault: each SPU has a stop flag of its own (0x184FE894 + 4 n) and the flag was
+    part of a group's key, so every kernel was a group of its own and every queued job
+    went to all six. CPU 316 to 454% of a core (mean 436%; SPU threads 242 to 316%),
+    level 4 at 0:28, skin peak 50.9 C. In the timeline: 227,000 fetches of the job
+    table a second, 12 for each job start (the table is 8,192 bytes, 1,024 entries; the
+    scan 10 to 12% of all CPU samples), wake calls in the PPU job threads 10 to 13%.
+  - Fixed, on the phone since 20:33, NOT yet run: a group is the job count and the two
+    lists, the stop flag is each SPU's own word. The log should then show `(group 0)`
+    for all six kernels. The settings file on the phone is the news one. Compare: CPU
+    and the SPU threads' share, table fetches for each job start (timeline record 24),
+    `[spu-hot] news:` (pieces that woke a sleeper against job starts), sound blocks.
+  - The fixed code was read a third time (nothing that hangs or loses a wake-up; no job
+    can wait longer than one sleep, 2 ms). Two small things it found are fixed in the
+    sources and NOT in the build on the phone (a convert after 22:30 has them): the
+    count of a job's unchanged reads starts again at each job start, and a kernel back
+    in its idle loop gives up a watch it took in a job that polled. To watch in the
+    log: `more wakes` and `pieces passed on` far above zero would mean jobs tied to one
+    SPU keep the others waking each other; `SPU_IDLE_HOT_NEWS_LOOK_US=0` gives every
+    piece to a sleeper, for a comparison.
+  - In the sources since (the night of 6 December): a recognised kernel's read of the
+    job table is no longer hashed and remembered (8 KB each time, a quarter of a million
+    times a second in the first run). With the two small things above it is compiled
+    into the build tree and goes to the phone with the next send. NOT yet run.
+- How `SPU_IDLE_HOT_NEWS=1` works (it needs `SPU_IDLE_ONE_HOT=1`; see
+  `spu_hot_news_arm` in `runtime/spu/spu_channels.c`). A kernel recognised by the code of
+  its idle loop sleeps until a job is queued for it: its four words are watched, and the
+  write that raises the job count or gives a list its first job wakes one sleeper, or
+  leaves the job to an SPU that is going through its idle loop at that moment. No SPU
+  has the watch or polls on a timer; a sleep lasts up to 2 ms
+  (`SPU_IDLE_HOT_NEWS_NAP_US`) as a net under a missed piece of news; the watch, its
+  pauses and the linger do not apply to such a kernel. It is aimed at both open problems:
+  the step from "queued" to "started" (48% of the time between job starts in the
+  timeline) and the polling that is most of the SPU threads' CPU.
+  - What has been done to it without a phone: compiled with the build's own command and
+    `-fsyntax-only` (`syntax_check.py spu_channels.c` in the scratchpad takes the command
+    from `ninja -t commands` in `work\BLUS30849\build-android`), and read by a second
+    reviewer. The first version had faults that cost a sleep's length each (news given to
+    the wrong sleeper, at most two SPUs started for a burst of jobs, a flag set after it
+    had been taken, the old watch code still reached for the job-table read); the second
+    version is written against that list and was read again (nothing that hangs or loses
+    a wake-up found; a job count that dips below 0 for a moment is now compared signed).
+    Neither reading found the fault the first run showed (the per-SPU stop flag): it
+    was in an address only a run prints.
+  - What it can and cannot give (the timeline of 6 December again, `ftrace_step5.py` in
+    the scratchpad): a PPU job thread is awake only 7 us (median) between waking and
+    waiting again, so it queues the next job at once, and an SPU that is awake still
+    starts it only 34 us later. That is the kernel taking a job, not a wake-up: about 18
+    MFC commands and a scan of the whole job table (`spu_func_0003F8C8`, 6.7% of all CPU
+    samples, about 15 us a scan). So the median round trip (about 90 us) stays; news
+    removes the long ones (765 round trips of 250 us or more and 446 other gaps of 150 us
+    or more were 56% of the second). Estimate, not a measurement: a block of sound in
+    about 4.2 ms of the 5.3 allowed at full clock. Next after it: the table scan.
+  - For the next run's timeline: record 24 is an idle kernel fetching the job table (it
+    has seen a job count), and a wake record with b = 4 is a job left to an SPU that was
+    looking (`include/ps3emu/ps3_ftrace.h`); the `sleeps until a job is queued` line
+    also gives the job table's size.
+  - The run: settings `BLUS30849.settings.E4-news.txt` in the scratchpad (the pace-round
+    settings plus that one line). In the log: one `[spu-hot] spuN sleeps until a job is
+    queued` line for each kernel (it was recognised, and where its queues are; all six
+    should name the same addresses), and every 5 s `[spu-hot] news:` with what became of
+    each piece of news. To compare with the run before: the gaps between job starts in
+    `[spu-hot]` (3,581 of 250 to 700 us in 5 s), sound blocks a second (126 in the
+    logos), the SPU threads' share of a core (110 to 203%), the cores' idle stops in the
+    heat samples (27,000 to 45,000 a second).
+  - `SPU_IDLE_HOT_NEWS_PASS=0` stops news that the woken SPU could not use from being
+    passed on (a table entry can be limited to some SPUs; whether SSX does that is not
+    known), `SPU_IDLE_HOT_NEWS_LOOK_US` (30) is how recent a pass of the idle loop counts
+    as "looking".
+- In the build tree, NOT yet run: `PS3RECOMP_RSX_SCALE=75` (25 to 100; settings file). The
+  renderer holds the game's colour and depth targets at that percentage of the size the
+  game asks for (1120x584 as 840x438, 1280x720 as 960x540), and the engine goes on
+  counting in the game's pixels: `vk_scaled` and the functions after it in
+  `libs/video/rsx_vulkan_backend.c` (in the patch) convert the viewport and the scissor
+  at a draw, read-backs, writes into a target and the depth copies, and a pixel program
+  that reads its window position gets it in the game's pixels. Why: the 3D scenes wait
+  for the GPU. In the run of 20:28 the tutorial took 42 to 46 ms of GPU time a frame, and
+  56 to 78 ms once the phone had cut the GPU's clock, nearly all of it in passes into
+  1120x584.
+  - Checked without a phone: compiled and linked into the build tree; the conversions
+    tried in a Python copy over many sizes; read by a second reviewer (nothing that
+    breaks the picture, and 100 changes nothing; the two edge faults it found are fixed:
+    a one-pixel scissor at the last column came out empty, and the depth-as-colour copy
+    was one row larger than its draw); the line put into a pixel program compiles with
+    the NDK's `glslc` and the Vulkan SDK's `glslangValidator`.
+  - Known limits: exact only where the sizes divide (50 and 75 do for SSX's targets; at
+    other values a window position can be a pixel off at the far edge); point sprites
+    keep their size in image pixels, so they cover more of the picture; a shadow lookup
+    addressed in texels is not converted, and the log then says `a pixel program looks a
+    shadow map up in texels`.
+  - In the log: `[RSX vulkan] engine: targets held at 75% ...`, and `[RSX gpu]` names the
+    passes by their real size (`pass 4 into 840x438`). A line `engine: fragment
+    translation failed` would mean the phone's shader compiler refused the inserted line.
+- `SPU_IDLE_HOT_NEWS=1` with the one-group fix (convert31, built 20:32), ran once (7 December
+  04:20, about 3 minutes, `runs\2026-12-07-run39a`): all six kernels in group 0; gaps of 250 to
+  700 us between job starts 225 to 548 in 5 s (3,581 the run before news); sound all 188 blocks a
+  second in 28 of the first 38 s, then 48 to 146 and 28 to 92 after 90 s at level 4 (0:35). CPU
+  282 to 478% of a core (mean 419%): most pieces of news went to a kernel that was looking, and
+  `more wakes`/`passed on` were high (245,000 and 749,000). The player: much smoother at first,
+  sound better, both stuttering again as the phone got hotter. Fixes f and g (pack A) are aimed at
+  the wakes and the table reads.
+- Switch cases translated, in the build since 7 December 04:31 (pack B), NOT yet run.
+  `_computed_targets` in `tools/spu_raw_modules.py` (in the patch) makes entries of addresses a job
+  program reaches only through a computed jump: the cases of a compiler switch table (`a $N, ..`
+  then `bi $N`, a table of offsets from the table's start right after it) and the instruction after
+  a `bi $N` with no table (the video decoder's 0xF9C0). Only a `bi` inside a detected function
+  counts, and a case in a gap only if it is code up to the next mark (a speech decoder's data
+  decodes as `bi` too). For SSX: 1,067 more entries in 210 of 354 programs, all translate, none
+  lost, all 210 changed programs compile; a program whose lift fails with them is lifted again
+  without. Why: every sound plug-in starts with a parameter switch whose cases were never
+  translated (`[interp-trace] spugainfader@010DC`), ten or more interpreter entries a job.
+  `work\BLUS30849\spu_modules` and the build tree now hold this; packs from before it are kept
+  as `Documents\CellNative\packs\A.cnpack` (6 December 23:52) and `B.cnpack` (with it).
+- The morning tests of 7 December (pack A, news settings, one run each, rows in `docs/heat.md`):
+  - Test 1, news alone: like run39a. Sound whole in 26 of the first 35 s, 25 to 90 blocks after
+    90 s; CPU mean 400%; level 4 at 0:31; GPU 45 to 71 ms a frame in the tutorial. Fixes f and g
+    did not cut `more wakes`/`passed on` (284,000 and 805,000).
+  - Test 2, `PS3RECOMP_RSX_SCALE=75`: works on the phone (no shader error, passes 840x438) and
+    halves the GPU time a frame (25 to 30 ms), 22 to 31 fps. The sound and CPU are as before, and
+    the player saw no difference: the stutter is not the GPU.
+  - Test 3, `CELLNATIVE_SPERF_CPU_MAX=2`: the service accepted it (cores 0-5 at 2.7 GHz). The
+    player found it "smoother less choppy", the first change that felt better; the log shows a
+    little more whole sound at 40 to 90 s and level 4 at 0:47 against 0:31 from the same skin
+    temperature, the same CPU load. Once hot the phone held the cores as low as in test 1. One
+    run: worth repeating, and worth trying level 1.
+  - Not yet run: test 4 (both), test 5 (pack B, the switch cases).
+- Compiling while the phone is away (6 December): `ninja` run in
+  `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
+  runtime files that changed and links `libmain.so` with the flags the tree was
+  configured with, in 19 s; the next convert with the phone then only writes the pack
+  and sends it. For a convert that has to translate or generate again,
+  `CELLNATIVE_TUNE_LAST=1` in the converter's environment makes `--tune-phone` use the
+  phone the game was last tuned for (`work\<TITLE ID>\phone_cpu.json`, written at every
+  tuned convert; SSX's was written by hand from the build tree's flags and the pack's
+  feature list) and stops the convert if there is no record. NOT yet used for a whole
+  convert.
+- Queued for the morning of 7 December (`morning.sh` in the session's scratchpad: it
+  sends the build when the phone is on USB, then for each test puts the settings on the
+  phone, waits for it to cool, posts a notification on the phone, and pulls the run;
+  one paragraph a run goes into `morning.results.txt` there): the news settings alone
+  (run39), with `PS3RECOMP_RSX_SCALE=75` (run40), with `CELLNATIVE_SPERF_CPU_MAX=2`
+  (run41), with both (run42). The settings files are `BLUS30849.settings.M1-news.txt`,
+  `M4-news-scale75`, `M2-news-cap2` and `M5-news-scale75-cap2` there. A script stopped
+  with TaskStop can leave its `bash` alive: look for it before starting another.
+- What the cores do while the game runs (`tools/heat.py watch`, the new columns, that
+  run): cores 0-5 are busy 45 to 67% of the time and dozing the rest, in 27,000 to 45,000
+  stops a second; the deeper idle state gets 0 to 3% of their time. Cores 6-7 are busy 15
+  to 28% and in the deeper state 36 to 83%. The clock floor is at its lowest (883 MHz)
+  after the first 10 s and the clocks average 3.0 to 3.5 GHz: nothing holds the clock up
+  from outside, the governor picks it for this load.
+- The freezer run's own log is gone: a waiter script of an earlier run was still alive
+  and pulled the next run's log over it. Its figures are the ones above and in
+  `docs/heat.md`. (A waiter now pulls into a file named by the start time and stops when
+  another one is started.)
+- Open: the picture is uneven once the phone is hot (a screen recording of a start shows a
+  new picture every 33 ms for the first 12 s, then 16 to 37 a second with gaps of 75 to
+  300 ms); the menu's 3D background and the first course are GPU-bound (two groups of draws
+  at 21-25 ms each with the GPU at full clock). The game draws at 1280x720 (the scene at
+  1120x584) and only the last stretch to the screen is at 2448x1848.
+- A convert with `--tune-phone` and no phone on USB builds for "any phone" instead and
+  recompiles everything; check `adb devices` first (or see "Compiling while the phone is
+  away" above).
 - See `docs/performance.md` for the rest.

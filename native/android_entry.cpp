@@ -29,6 +29,10 @@
 #include <stdint.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sched.h>
+#include <linux/sched.h>
+#include <linux/sched/types.h>
+#include <sys/syscall.h>
 #include <unwind.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -41,6 +45,7 @@
 #include <dirent.h>
 #include <time.h>
 #include <map>
+#include <set>
 #include <vector>
 #include <algorithm>
 
@@ -225,6 +230,9 @@ static _Unwind_Reason_Code bt_step(struct _Unwind_Context* uc, void* arg)
 
 static struct sigaction s_prev_action[32];
 
+extern "C" int ps3recomp_crash_guest_state(uintptr_t host_fault, char* line1, char* line2,
+                                           size_t cap) __attribute__((weak));
+
 static void on_crash(int sig, siginfo_t* si, void* uctx)
 {
     char tn[32];
@@ -245,6 +253,15 @@ static void on_crash(int sig, siginfo_t* si, void* uctx)
                    (size_t)(lr - (uintptr_t)di.dli_fbase));
     }
 #endif
+    /* The guest side, when the crash was on a PPU thread: which object the lifted code
+     * was working on (the runtime formats it; absent in older runtimes). */
+    if (ps3recomp_crash_guest_state) {
+        char g1[400], g2[400];
+        if (ps3recomp_crash_guest_state((uintptr_t)(si ? si->si_addr : NULL), g1, g2, sizeof g1)) {
+            direct("[crash] guest %s", g1);
+            if (g2[0]) direct("[crash] guest %s", g2);
+        }
+    }
     direct("[crash] backtrace:");
     bt_state st = { 0 };
     _Unwind_Backtrace(bt_step, &st);
@@ -387,10 +404,12 @@ static struct {
     int (*report)(APerformanceHintSession*, int64_t);
     int (*set_threads)(APerformanceHintSession*, const pid_t*, size_t);   /* Android 14+ */
     void (*close)(APerformanceHintSession*);
+    int (*prefer_efficiency)(APerformanceHintSession*, bool);             /* Android 15+ */
     APerformanceHintManager* mgr;
     APerformanceHintSession* session;
     int64_t target_ns;
     int off;
+    int efficient;                          /* CELLNATIVE_ADPF_EFFICIENT=1 */
     unsigned long frames, over;
 } s_adpf;
 static pthread_mutex_t s_adpf_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -409,6 +428,8 @@ static void adpf_init()
     *(void**)&s_adpf.report        = dlsym(h, "APerformanceHint_reportActualWorkDuration");
     *(void**)&s_adpf.set_threads   = dlsym(h, "APerformanceHint_setThreads");
     *(void**)&s_adpf.close         = dlsym(h, "APerformanceHint_closeSession");
+    *(void**)&s_adpf.prefer_efficiency = dlsym(h, "APerformanceHint_setPreferPowerEfficiency");
+    { const char* pe = getenv("CELLNATIVE_ADPF_EFFICIENT"); s_adpf.efficient = pe && pe[0] == '1'; }
     if (!s_adpf.get_manager || !s_adpf.create || !s_adpf.report || !s_adpf.update_target) {
         printf("[adpf] performance hints not available on this phone\n");
         s_adpf.off = 1;
@@ -416,6 +437,25 @@ static void adpf_init()
     }
     s_adpf.mgr = s_adpf.get_manager();
     if (!s_adpf.mgr) { printf("[adpf] no performance hint manager\n"); s_adpf.off = 1; }
+}
+
+/* Heat test (docs/heat.md, item 15): CELLNATIVE_ADPF_EFFICIENT=1 tells the system that the
+ * session's threads may be placed and clocked for power efficiency rather than for speed.
+ * What a phone does with that is its own business; the [heat] lines and heat.py show it.
+ * Called with the session's lock held, after a session is made. */
+static void adpf_prefer_efficiency()
+{
+    if (!s_adpf.efficient || !s_adpf.session) return;
+    static bool said;
+    if (!s_adpf.prefer_efficiency) {
+        if (!said) printf("[adpf] this Android has no power-efficiency preference for a hint session (CELLNATIVE_ADPF_EFFICIENT)\n");
+        said = true;
+        return;
+    }
+    const int r = s_adpf.prefer_efficiency(s_adpf.session, true);
+    if (!said) printf("[adpf] the session's threads may be scheduled for power efficiency: %s (CELLNATIVE_ADPF_EFFICIENT)\n",
+                      r == 0 ? "accepted" : strerror(r > 0 ? r : -r));
+    said = true;
 }
 
 /* Called by the CPU report with the busiest threads, busiest first. */
@@ -428,6 +468,7 @@ static void adpf_set_threads(const std::vector<int32_t>& tids)
         s_adpf.session = s_adpf.create(s_adpf.mgr, tids.data(), tids.size(), s_adpf.target_ns);
         printf("[adpf] performance hint session %s for %zu threads\n", s_adpf.session ? "on" : "refused", tids.size());
         if (!s_adpf.session) s_adpf.off = 1;
+        adpf_prefer_efficiency();
     } else if (s_adpf.set_threads) {
         std::vector<pid_t> p(tids.begin(), tids.end());
         s_adpf.set_threads(s_adpf.session, p.data(), p.size());
@@ -435,6 +476,7 @@ static void adpf_set_threads(const std::vector<int32_t>& tids)
         s_adpf.close(s_adpf.session);
         s_adpf.session = s_adpf.create(s_adpf.mgr, tids.data(), tids.size(), s_adpf.target_ns);
         if (!s_adpf.session) s_adpf.off = 1;
+        adpf_prefer_efficiency();
     }
     pthread_mutex_unlock(&s_adpf_mu);
 }
@@ -482,6 +524,130 @@ void ps3recomp_vk_frame_work(long long work_ns, long long target_ns)
  * it off. */
 /* The runtime's count of the game's SPU job programs (weak: older runtimes lack it). */
 extern "C" __attribute__((weak)) void spu_module_stats(unsigned* registered, unsigned* seen, unsigned long long* claims);
+/* The runtime's report of where every game thread is (weak: older runtimes lack it). */
+extern "C" __attribute__((weak)) void ppu_report_threads(const char* why);
+
+/* The runtime's dump of guest memory as words (weak, as above). */
+extern "C" __attribute__((weak)) void ppu_report_peek(uint32_t ea, uint32_t len);
+/* The runtime's write of one word of guest memory (weak, as above). */
+extern "C" __attribute__((weak)) void ppu_report_poke(uint32_t ea, uint32_t value);
+/* The runtime's PS3_PATCH32 patches: tried again here, once a second (weak, as above). */
+extern "C" __attribute__((weak)) void ppu_guest_patches_apply(void);
+
+/* Requests from the PC to a running game, for one that has frozen or gone quiet: lines
+ * written to CellNative/request.txt on the phone's storage are carried out within a second
+ * and answered in the log.
+ *     adb shell "echo threads > /sdcard/CellNative/request.txt"
+ *     adb shell "echo peek 1B85C50 40 > /sdcard/CellNative/request.txt"
+ * `threads`: where every game thread is ([threads] lines: the call each is inside and its
+ * callers). `peek ADDR [LEN]`, in hex: that guest memory as words ([peek] lines).
+ * `poke ADDR VALUE`, in hex: write one word ([poke] line with the old value). The file
+ * is removed afterwards; one that cannot be removed is not carried out twice.
+ * The same thread retries the runtime's PS3_PATCH32 patches once a second. */
+static void* request_thread(void*)
+{
+    prctl(PR_SET_NAME, "cn requests", 0, 0, 0);
+    static const char* const kFile = "/storage/emulated/0/CellNative/request.txt";
+    struct timespec seen = {0, 0};
+    ino_t seen_ino = 0;
+    for (;;) {
+        sleep(1);
+        if (ppu_guest_patches_apply) ppu_guest_patches_apply();
+        struct stat st;
+        if (stat(kFile, &st) != 0 || st.st_size == 0) continue;   /* empty: still being written */
+        if (st.st_mtim.tv_sec == seen.tv_sec && st.st_mtim.tv_nsec == seen.tv_nsec && st.st_ino == seen_ino)
+            continue;
+        seen = st.st_mtim;
+        seen_ino = st.st_ino;
+        char buf[2048];
+        const int fd = open(kFile, O_RDONLY);
+        const ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+        if (fd >= 0) close(fd);
+        unlink(kFile);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        char* save = NULL;
+        for (char* line = strtok_r(buf, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save)) {
+            unsigned ea = 0, len = 0;
+            if (!strncmp(line, "threads", 7)) {
+                if (ppu_report_threads) ppu_report_threads("requested");
+            } else if (sscanf(line, "peek %x %x", &ea, &len) >= 1) {
+                if (ppu_report_peek) ppu_report_peek(ea, len);
+            } else if (sscanf(line, "poke %x %x", &ea, &len) == 2) {
+                if (ppu_report_poke) ppu_report_poke(ea, len);
+            } else {
+                printf("[cellnative] request not understood: %s\n", line);
+            }
+        }
+    }
+    return NULL;
+}
+
+static void start_request_thread()
+{
+    if (!ppu_report_threads && !ppu_report_peek && !ppu_guest_patches_apply) return;
+    pthread_t t;
+    if (pthread_create(&t, NULL, request_thread, NULL) == 0) pthread_detach(t);
+}
+
+/* Heat tests (docs/heat.md): which cores the game's threads run on and how much clock they
+ * ask for. Nothing is set unless asked for.
+ *
+ *   CELLNATIVE_CORES=0-5          the cores the game's threads may use (0,1,2 and 0-3,6 work too)
+ *   CELLNATIVE_CLOCK_CAP=70       they ask for at most 70% of the fastest core's full speed
+ *   CELLNATIVE_CORES_SPU=6-7      the same two things for the SPU threads only
+ *   CELLNATIVE_CLOCK_CAP_SPU=100
+ *
+ * The first two are set on the game's first thread before it starts any other. A thread
+ * begins with the cores and the cap of the thread that made it, so every game thread gets
+ * them; the app's own screen threads exist already and keep what they had. The SPU ones are
+ * set by the report thread when it first sees a thread named "spu...", so up to 5 s after
+ * that thread began.
+ *
+ * The cap is the scheduler's utilisation clamp (sched_setattr, "uclamp max"). The system
+ * picks a core's clock from how busy the threads on it are, and a capped thread counts as no
+ * busier than its cap. 100 is the fastest core at full clock; on the Galaxy Z Fold8 cores
+ * 0-5 at their full 3.63 GHz are 72 (capacity 741 of 1024), so a cap above 72 only limits
+ * cores 6 and 7. It is a request: cores that share a clock (0-5 do, and 6-7) run at what the
+ * busiest thread on any of them asks for, other apps' threads included, and whether this
+ * phone's governor ("walt") follows it is what the first test is for. */
+static bool parse_cores(const char* s, cpu_set_t* set)
+{
+    CPU_ZERO(set);
+    int n = 0;
+    for (const char* p = s; *p;) {
+        char* q;
+        const long a = strtol(p, &q, 10);
+        if (q == p) break;
+        long b = a;
+        if (*q == '-') { const char* r = q + 1; b = strtol(r, &q, 10); if (q == r) break; }
+        for (long c = a; c <= b && c < CPU_SETSIZE; c++)
+            if (c >= 0) { CPU_SET((int)c, set); n++; }
+        if (*q != ',') break;
+        p = q + 1;
+    }
+    return n > 0;
+}
+
+/* Thread tid (0: the calling thread) asks for at most this share of the fastest core. */
+static bool set_clock_cap(pid_t tid, int percent)
+{
+    struct sched_attr a;
+    memset(&a, 0, sizeof a);
+    a.size = sizeof a;
+    a.sched_flags = SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP_MAX;    /* policy and priority stay */
+    a.sched_util_max = percent >= 100 ? 1024u : (uint32_t)(percent < 1 ? 1 : percent) * 1024u / 100u;
+    return syscall(__NR_sched_setattr, tid, &a, 0) == 0;
+}
+
+/* The cap thread tid has, as a percentage; -1 if it cannot be read. */
+static int get_clock_cap(pid_t tid)
+{
+    struct sched_attr a;
+    memset(&a, 0, sizeof a);
+    if (syscall(__NR_sched_getattr, tid, &a, sizeof a, 0) != 0) return -1;
+    return (int)((a.sched_util_max * 100u + 512u) / 1024u);
+}
 
 static void* cpu_report_thread(void* arg)
 {
@@ -490,6 +656,12 @@ static void* cpu_report_thread(void* arg)
     const char* pe = getenv("CELLNATIVE_PRIO");
     const bool prio = !(pe && pe[0] == '0');
     std::vector<int32_t> adpf_tids;
+    cpu_set_t spu_cores;
+    const char* const spu_cores_s = getenv("CELLNATIVE_CORES_SPU");
+    const bool spu_cores_on = spu_cores_s && parse_cores(spu_cores_s, &spu_cores);
+    const char* const spu_cap_s = getenv("CELLNATIVE_CLOCK_CAP_SPU");
+    const int spu_cap = spu_cap_s ? atoi(spu_cap_s) : 0;
+    std::set<int> spu_set;                  /* the SPU threads that have theirs */
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
     struct timespec t0;
@@ -535,6 +707,17 @@ static void* cpu_report_thread(void* arg)
                 const bool game = name.compare(0, 4, "ppu ") == 0 || name.compare(0, 3, "spu") == 0;
                 const bool own = name.compare(0, 3, "cn ") == 0;
                 if (game || own) setpriority(PRIO_PROCESS, (id_t)tid, game ? -4 : 10);
+            }
+            if ((spu_cores_on || spu_cap > 0) && name.compare(0, 3, "spu") == 0 && spu_set.insert(tid).second) {
+                const bool c_ok = !spu_cores_on || sched_setaffinity(tid, sizeof spu_cores, &spu_cores) == 0;
+                const int c_err = errno;
+                const bool k_ok = spu_cap <= 0 || set_clock_cap(tid, spu_cap);
+                const int k_err = errno;
+                char how[160] = "";
+                if (spu_cores_on) snprintf(how, sizeof how, " cores %s%s%s", spu_cores_s, c_ok ? "" : " refused: ", c_ok ? "" : strerror(c_err));
+                if (spu_cap > 0) snprintf(how + strlen(how), sizeof how - strlen(how), " clock cap %d%%%s%s", spu_cap,
+                                          k_ok ? "" : " refused: ", k_ok ? "" : strerror(k_err));
+                printf("[cellnative] %s:%s (CELLNATIVE_CORES_SPU, CELLNATIVE_CLOCK_CAP_SPU)\n", name.c_str(), how);
             }
             if (it == last.end()) continue;
             if (pct >= 3.0) rows.push_back({ pct, name });
@@ -1032,6 +1215,237 @@ static void start_pgo()
     if (pthread_create(&t, NULL, pgo_thread, NULL) == 0) pthread_detach(t);
 }
 
+/* ---- heat ---------------------------------------------------------------------------
+ * Every 15 s a [heat] line says how hot the phone is and how far it is holding the game
+ * back, in the same log as the lines that say what was loading it ([cpu], [RSX gpu],
+ * [RSX FPS]). tools/heat.py report puts them side by side; docs/heat.md keeps the runs.
+ * What an app is told:
+ *   - the throttle level (0 none, 1 light, 2 moderate, 3 severe, 4 critical) and the
+ *     headroom: how far the phone's skin is on the way to severe throttling. Android
+ *     counts 30 C from 0.0 to 1.0, so (1 - headroom) * 30 is the degrees left. The
+ *     temperature itself an app is not told.
+ *   - the battery's temperature and, when the phone is not plugged in, the power it
+ *     gives: all of that ends as heat.
+ *   - how far each group of cores is held down: the highest clock it is allowed, as a
+ *     share of what it can do.
+ * What each sensor reads (the chip, the skin) needs the PC: tools/heat.py watch.
+ * CELLNATIVE_HEAT=0 turns the line off. */
+struct HeatThreshold { float headroom; int status; };   /* AThermalHeadroomThreshold */
+struct HeatBattery { int ok, deci_c, mv, plugged, has_current; long current; };
+
+/* The battery, from the system's last battery report (no file an app may read has it).
+ * Framework classes only, so it works from this thread. Any failure leaves ok = 0. */
+static void heat_read_battery(void* (*get_env)(void), void* (*get_activity)(void), HeatBattery* b)
+{
+    memset(b, 0, sizeof *b);
+    JNIEnv* env = get_env ? (JNIEnv*)get_env() : NULL;
+    if (!env) return;
+    if (env->PushLocalFrame(24) != 0) { env->ExceptionClear(); return; }
+    do {
+        jobject ctx = get_activity ? (jobject)get_activity() : NULL;
+        if (!ctx || env->ExceptionCheck()) break;
+        jclass c_ctx = env->FindClass("android/content/Context");
+        if (!c_ctx) break;
+        jclass c_filter = env->FindClass("android/content/IntentFilter");
+        if (!c_filter) break;
+        jclass c_intent = env->FindClass("android/content/Intent");
+        if (!c_intent) break;
+        jmethodID m_new = env->GetMethodID(c_filter, "<init>", "(Ljava/lang/String;)V");
+        if (!m_new) break;
+        jmethodID m_reg = env->GetMethodID(c_ctx, "registerReceiver",
+            "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;");
+        if (!m_reg) break;
+        jmethodID m_int = env->GetMethodID(c_intent, "getIntExtra", "(Ljava/lang/String;I)I");
+        if (!m_int) break;
+        jstring action = env->NewStringUTF("android.intent.action.BATTERY_CHANGED");
+        if (!action) break;
+        jobject filter = env->NewObject(c_filter, m_new, action);
+        if (!filter || env->ExceptionCheck()) break;
+        /* No receiver: this only reads the report the system keeps. */
+        jobject intent = env->CallObjectMethod(ctx, m_reg, (jobject)NULL, filter);
+        if (env->ExceptionCheck() || !intent) break;
+        jstring k_temp = env->NewStringUTF("temperature");
+        if (!k_temp) break;
+        jstring k_volt = env->NewStringUTF("voltage");
+        if (!k_volt) break;
+        jstring k_plug = env->NewStringUTF("plugged");
+        if (!k_plug) break;
+        const jint deci_c = env->CallIntMethod(intent, m_int, k_temp, (jint)-10000);
+        if (env->ExceptionCheck()) break;
+        const jint mv = env->CallIntMethod(intent, m_int, k_volt, (jint)0);
+        if (env->ExceptionCheck()) break;
+        const jint plugged = env->CallIntMethod(intent, m_int, k_plug, (jint)0);
+        if (env->ExceptionCheck()) break;
+        if (deci_c == -10000) break;
+        b->deci_c = deci_c; b->mv = mv; b->plugged = plugged;
+        b->ok = 1;
+        /* The current in or out of the battery, for the power. */
+        jmethodID m_svc = env->GetMethodID(c_ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+        if (!m_svc) break;
+        jclass c_bm = env->FindClass("android/os/BatteryManager");
+        if (!c_bm) break;
+        jmethodID m_prop = env->GetMethodID(c_bm, "getIntProperty", "(I)I");
+        if (!m_prop) break;
+        jstring k_svc = env->NewStringUTF("batterymanager");
+        if (!k_svc) break;
+        jobject bm = env->CallObjectMethod(ctx, m_svc, k_svc);
+        if (env->ExceptionCheck() || !bm) break;
+        const jint cur = env->CallIntMethod(bm, m_prop, (jint)2);      /* BATTERY_PROPERTY_CURRENT_NOW */
+        if (env->ExceptionCheck() || cur == INT32_MIN) break;
+        b->current = cur; b->has_current = 1;
+    } while (0);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(NULL);
+}
+
+static long heat_read_long(const char* dir, const char* name, char* text, size_t cap)
+{
+    char path[160];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    char buf[96];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    const ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    if (text) { snprintf(text, cap, "%s", buf); char* nl = strchr(text, '\n'); if (nl) *nl = 0; }
+    return atol(buf);
+}
+
+/* "cores 0-5 held to 86%, cores 6-7 at full clock"; empty when the phone does not say. */
+static std::string heat_cpu_caps()
+{
+    std::string out;
+    const char* base = "/sys/devices/system/cpu/cpufreq";
+    DIR* d = opendir(base);
+    if (!d) return out;
+    std::vector<int> pol;
+    while (struct dirent* e = readdir(d))
+        if (strncmp(e->d_name, "policy", 6) == 0) pol.push_back(atoi(e->d_name + 6));
+    closedir(d);
+    std::sort(pol.begin(), pol.end());
+    for (size_t i = 0; i < pol.size(); i++) {
+        char dir[96], cpus[64] = "", item[64];
+        snprintf(dir, sizeof dir, "%s/policy%d", base, pol[i]);
+        const long cap = heat_read_long(dir, "scaling_max_freq", NULL, 0);
+        const long top = heat_read_long(dir, "cpuinfo_max_freq", NULL, 0);
+        if (cap <= 0 || top <= 0) continue;
+        heat_read_long(dir, "related_cpus", cpus, sizeof cpus);
+        const int first = cpus[0] ? atoi(cpus) : pol[i];
+        const char* sp = strrchr(cpus, ' ');
+        const int last = sp ? atoi(sp + 1) : first;
+        const int pct = (int)(100.0 * cap / top + 0.5);
+        int n = first == last ? snprintf(item, sizeof item, "%score %d ", out.empty() ? "" : ", ", first)
+                              : snprintf(item, sizeof item, "%scores %d-%d ", out.empty() ? "" : ", ", first, last);
+        if (pct >= 100) snprintf(item + n, sizeof item - n, "at full clock");
+        else            snprintf(item + n, sizeof item - n, "held to %d%%", pct);
+        out += item;
+    }
+    return out;
+}
+
+static void* heat_thread(void*)
+{
+    prctl(PR_SET_NAME, "cn heat", 0, 0, 0);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    static const char* const kLevel[] = { "none", "light", "moderate", "severe", "critical",
+                                          "emergency", "shutdown" };
+    void* (*acquire)(void) = NULL;
+    int (*level_now)(void*) = NULL;
+    float (*headroom_in)(void*, int) = NULL;
+    int (*thresholds)(void*, const HeatThreshold**, size_t*) = NULL;
+    void* mgr = NULL;
+    if (void* h = dlopen("libandroid.so", RTLD_NOW)) {
+        *(void**)&acquire     = dlsym(h, "AThermal_acquireManager");
+        *(void**)&level_now   = dlsym(h, "AThermal_getCurrentThermalStatus");
+        *(void**)&headroom_in = dlsym(h, "AThermal_getThermalHeadroom");
+        *(void**)&thresholds  = dlsym(h, "AThermal_getThermalHeadroomThresholds");   /* Android 15 */
+    }
+    if (acquire) mgr = acquire();
+    void* (*get_env)(void) = NULL;
+    void* (*get_activity)(void) = NULL;
+    if (void* h = dlopen("libSDL2.so", RTLD_NOW)) {
+        *(void**)&get_env      = dlsym(h, "SDL_AndroidGetJNIEnv");
+        *(void**)&get_activity = dlsym(h, "SDL_AndroidGetActivity");
+    }
+    if (mgr && thresholds) {
+        const HeatThreshold* th = NULL;
+        size_t n = 0;
+        if (thresholds(mgr, &th, &n) == 0 && th && n) {
+            std::string line;
+            char item[64];
+            for (size_t i = 0; i < n; i++) {
+                if (th[i].headroom != th[i].headroom) continue;          /* not set */
+                if (th[i].status < 1 || th[i].status > 6) continue;
+                snprintf(item, sizeof item, "%s%s at %.2f", line.empty() ? "" : ", ",
+                         kLevel[th[i].status], th[i].headroom);
+                line += item;
+            }
+            if (!line.empty()) printf("[heat] this phone's throttle levels, by headroom: %s\n", line.c_str());
+        }
+    }
+    sleep(5);
+    for (;;) {
+        struct timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        const time_t wall = time(NULL);
+        struct tm tm;
+        localtime_r(&wall, &tm);
+        std::string line;
+        char item[160];
+        snprintf(item, sizeof item, "%ld s (%02d:%02d:%02d, epoch %lld):", (long)(t1.tv_sec - t0.tv_sec),
+                 tm.tm_hour, tm.tm_min, tm.tm_sec, (long long)wall);
+        line += item;
+        const char* sep = " ";
+        if (mgr && level_now) {
+            const int lv = level_now(mgr);
+            if (lv >= 0 && lv <= 6) {
+                snprintf(item, sizeof item, "%slevel %d (%s)", sep, lv, kLevel[lv]);
+                line += item; sep = ", ";
+            }
+        }
+        if (mgr && headroom_in) {
+            const float h = headroom_in(mgr, 0);
+            if (h == h) {
+                snprintf(item, sizeof item, "%sheadroom %.2f, %.1f C %s severe throttling", sep, h,
+                         h <= 1.f ? (1.f - h) * 30.f : (h - 1.f) * 30.f, h <= 1.f ? "below" : "past");
+                line += item;
+            }
+        }
+        HeatBattery b;
+        heat_read_battery(get_env, get_activity, &b);
+        if (b.ok) {
+            snprintf(item, sizeof item, "; battery %.1f C", b.deci_c / 10.0);
+            line += item;
+            if (b.plugged) line += ", plugged in";
+            else if (b.has_current && b.mv > 0) {
+                /* Microamps by the book; some phones give milliamps, and no phone runs a
+                 * game on under 20 mA or draws over 20 A. The sign differs too. */
+                double ua = b.current < 0 ? -(double)b.current : (double)b.current;
+                if (ua < 20000.0) ua *= 1000.0;
+                snprintf(item, sizeof item, ", %.1f W from the battery", ua * b.mv / 1e9);
+                line += item;
+            } else line += ", on battery";
+        }
+        const std::string caps = heat_cpu_caps();
+        if (!caps.empty()) { line += "; "; line += caps; }
+        printf("[heat] %s\n", line.c_str());
+        fflush(stdout);
+        sleep(15);
+    }
+    return NULL;
+}
+
+static void start_heat_report()
+{
+    const char* e = getenv("CELLNATIVE_HEAT");
+    if (e && e[0] == '0') return;
+    pthread_t t;
+    if (pthread_create(&t, NULL, heat_thread, NULL) == 0) pthread_detach(t);
+}
+
 static void start_cpu_report()
 {
     const char* e = getenv("CELLNATIVE_CPU");
@@ -1095,6 +1509,50 @@ int SDL_main(int argc, char** argv)
             printf("[cellnative] setting %s\n", kv.c_str());
         }
     }
+    /* Settings sent from the PC, for testing with the phone on USB: NAME=value lines in
+     * CellNative/settings/<ID>.txt on the phone's storage (the ID is the log's name) are
+     * applied after the game's Extra settings and win over them, so a test does not have
+     * to go through the screen:
+     *     adb push BLUS30849.txt /sdcard/CellNative/settings/
+     * Lines starting with # are skipped. Delete the file to go back to the app's own. */
+    if (argc > 3 && argv[3] && *argv[3]) {
+        std::string id = argv[3];
+        const size_t slash = id.find_last_of('/');
+        if (slash != std::string::npos) id = id.substr(slash + 1);
+        const size_t dot = id.rfind('.');
+        if (dot != std::string::npos) id = id.substr(0, dot);
+        const std::string path = "/storage/emulated/0/CellNative/settings/" + id + ".txt";
+        if (FILE* f = fopen(path.c_str(), "r")) {
+            char line[1024];
+            while (fgets(line, sizeof line, f)) {
+                std::string kv = line;
+                while (!kv.empty() && (kv.back() == '\n' || kv.back() == '\r' || kv.back() == ' ')) kv.pop_back();
+                const size_t eq = kv.find('=');
+                if (kv.empty() || kv[0] == '#' || eq == std::string::npos || eq == 0) continue;
+                setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
+                printf("[cellnative] setting %s (from CellNative/settings/%s.txt)\n", kv.c_str(), id.c_str());
+            }
+            fclose(f);
+        }
+    }
+    /* Heat tests: the cores and the clock cap of the game's threads (see parse_cores). Here,
+     * before this thread starts any other of the game's. */
+    if (const char* cs = getenv("CELLNATIVE_CORES")) {
+        cpu_set_t set;
+        const bool any = parse_cores(cs, &set);
+        if (any && sched_setaffinity(0, sizeof set, &set) == 0)
+            printf("[cellnative] the game's threads are kept to cores %s (%d of them; CELLNATIVE_CORES)\n", cs, CPU_COUNT(&set));
+        else
+            printf("[cellnative] CELLNATIVE_CORES=%s was not applied: %s\n", cs, any ? strerror(errno) : "no cores in it");
+    }
+    if (const char* ks = getenv("CELLNATIVE_CLOCK_CAP")) {
+        const int pct = atoi(ks);
+        if (pct > 0 && set_clock_cap(0, pct))
+            printf("[cellnative] the game's threads ask for at most %d%% of the fastest core's full speed "
+                   "(CELLNATIVE_CLOCK_CAP; the system reads it back as %d%%)\n", pct, get_clock_cap(0));
+        else
+            printf("[cellnative] CELLNATIVE_CLOCK_CAP=%s was not applied: %s\n", ks, pct > 0 ? strerror(errno) : "not a percentage");
+    }
     const char* root = argc > 2 ? argv[2] : "";
     if (root && *root) {
         /* Every PS3 device maps under this root, and cellFs's relative
@@ -1145,6 +1603,8 @@ int SDL_main(int argc, char** argv)
     }
 
     start_cpu_report();
+    start_heat_report();
+    start_request_thread();
     start_profiler();
     start_pgo();
     char* args[] = { argv[0], argv[1], NULL };

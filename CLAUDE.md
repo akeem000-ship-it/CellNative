@@ -923,6 +923,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     every 10 s a second line `[spu-handoff] the other kinds, by the queue's first node
     (descriptor -> function, handle's first word: times)`. The next run with it names the
     descriptor the sound's nodes really carry, and the lifted function it calls, to read next.
+- The next run, written before it (7 December evening): pack F (pack E + the kinds line), the same
+  settings as run47 (the core split + `SPU_HANDOFF_SHORT=1`). Cool start, straight to the tutorial.
+  - Expected: the kinds line names one or two descriptors that cover 90% or more of the first
+    nodes, the same in the logos and the tutorial. One descriptor whose handle's first word is
+    0x80000001 would mean the release is right and only the descriptor differs (a second copy of
+    the same function); a function other than 0x011E0C90 means a node kind not read yet.
+  - The silent stretches: if they come back in this run, the short-circuit's looking (the lock at
+    each event) is the first suspect, and the next run goes without it. If they do not, run47's
+    were the game's own (a pause or a quiet part) or chance.
+  - Picture and heat as in run45 to run47 (30 fps in the tutorial; nothing in this build changes
+    them).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

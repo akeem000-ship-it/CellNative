@@ -591,7 +591,9 @@ static void start_request_thread()
 }
 
 /* Heat tests (docs/heat.md): which cores the game's threads run on and how much clock they
- * ask for. Nothing is set unless asked for.
+ * ask for. Nothing is set unless asked for, except the core split below (core_split_default):
+ * on a phone laid out like the Galaxy Z Fold8 the defaults are CELLNATIVE_CORES=4-7 and
+ * CELLNATIVE_CORES_SPU=0-3.
  *
  *   CELLNATIVE_CORES=0-5          the cores the game's threads may use (0,1,2 and 0-3,6 work too)
  *   CELLNATIVE_CLOCK_CAP=70       they ask for at most 70% of the fastest core's full speed
@@ -629,6 +631,32 @@ static bool parse_cores(const char* s, cpu_set_t* set)
     return n > 0;
 }
 
+/* The core split, on by default since 7 December 2026 (docs/heat.md, run45 to run49): the six SPU
+ * threads on cores 0-3, every other game thread on 4-7. In the tutorial the picture went from 11 to
+ * 25 fps to a steady 30, on a Galaxy Z Fold8 (cores 0-5 one cluster, 6-7 the faster one). Only on
+ * a phone laid out like that: 8 cores, and cores 6 and 7 faster than core 0. A CELLNATIVE_CORES or
+ * CELLNATIVE_CORES_SPU setting still wins; CELLNATIVE_CORE_SPLIT=0 turns the default off. */
+static long cpu_max_khz(int cpu)
+{
+    char path[96];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+    FILE* f = fopen(path, "r");
+    long khz = 0;
+    if (f) { if (fscanf(f, "%ld", &khz) != 1) khz = 0; fclose(f); }
+    return khz;
+}
+
+static bool core_split_default(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("CELLNATIVE_CORE_SPLIT");
+        const long c0 = cpu_max_khz(0), c6 = cpu_max_khz(6), c7 = cpu_max_khz(7);
+        on = !(e && e[0] == '0') && sysconf(_SC_NPROCESSORS_CONF) == 8 && c0 > 0 && c6 > c0 && c7 > c0;
+    }
+    return on == 1;
+}
+
 /* Thread tid (0: the calling thread) asks for at most this share of the fastest core. */
 static bool set_clock_cap(pid_t tid, int percent)
 {
@@ -657,7 +685,8 @@ static void* cpu_report_thread(void* arg)
     const bool prio = !(pe && pe[0] == '0');
     std::vector<int32_t> adpf_tids;
     cpu_set_t spu_cores;
-    const char* const spu_cores_s = getenv("CELLNATIVE_CORES_SPU");
+    const char* spu_cores_s = getenv("CELLNATIVE_CORES_SPU");
+    if (!spu_cores_s && core_split_default()) spu_cores_s = "0-3";     /* the core split's default */
     const bool spu_cores_on = spu_cores_s && parse_cores(spu_cores_s, &spu_cores);
     const char* const spu_cap_s = getenv("CELLNATIVE_CLOCK_CAP_SPU");
     const int spu_cap = spu_cap_s ? atoi(spu_cap_s) : 0;
@@ -1584,7 +1613,13 @@ int SDL_main(int argc, char** argv)
     }
     /* Heat tests: the cores and the clock cap of the game's threads (see parse_cores). Here,
      * before this thread starts any other of the game's. */
-    if (const char* cs = getenv("CELLNATIVE_CORES")) {
+    const char* cores_s = getenv("CELLNATIVE_CORES");
+    if (!cores_s && core_split_default()) {
+        cores_s = "4-7";
+        printf("[cellnative] the core split (the default on this phone): SPU threads on cores 0-3, the "
+               "other game threads on 4-7 (CELLNATIVE_CORE_SPLIT=0 turns it off)\n");
+    }
+    if (const char* cs = cores_s) {
         cpu_set_t set;
         const bool any = parse_cores(cs, &set);
         if (any && sched_setaffinity(0, sizeof set, &set) == 0)

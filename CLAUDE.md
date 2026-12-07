@@ -1008,6 +1008,15 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - The picture: 27.9 to 30 fps median at most clock levels in the tutorial, one level (61%, 15
     lines) at 18.9; 28.0 pictures a second on screen, 62% held exactly 8 refreshes. A little
     under run45/run46.
+- The core split is the default (7 December evening, at the user's word; in the build tree and
+  pack G, NOT yet run as a default). `core_split_default` in `native/android_entry.cpp`: on a phone
+  with 8 cores whose cores 6 and 7 are faster than core 0 (the Fold8: 3.63 GHz for 0-5, 4.74 for
+  6-7), the game's threads are kept to cores 4-7 and the SPU threads to 0-3, as if
+  `CELLNATIVE_CORES=4-7` and `CELLNATIVE_CORES_SPU=0-3` were set. A setting for either still wins;
+  `CELLNATIVE_CORE_SPLIT=0` turns the default off. The log says `the core split (the default on
+  this phone)`. Why: run45, run46, run47, run49 held 28 to 30 fps in the tutorial at most clock
+  levels, against 11 to 25 without it (run44); the player found the gameplay "much smoother".
+  It costs nothing measured in the sound, and does not help the heat.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

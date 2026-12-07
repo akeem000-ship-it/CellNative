@@ -790,6 +790,35 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     every `*` thread, including `SDLAudioP2` and `EAAudioCore`; it now takes only the four the
     predictions name. `--at-3d SECONDS` reads the run-queue figures for the 3D scene from around
     that time.
+- The next test, written before it runs (7 December evening): `docs/next-tests.md` test 2, the
+  SPU kernels apart from the PPU threads. One change: `CELLNATIVE_CORES_SPU=0-3` (the six SPU
+  kernels on cores 0-3) with `CELLNATIVE_CORES=4-7` (every other game thread on 4-7; without it
+  the PPU threads could still land on 0-3). Everything else as the one test (test 1's settings,
+  pack E), the second timeline window at 150 s (`PS3_FTRACE_AGAIN_S=150`) to catch the tutorial,
+  from a cool start (chip 37.5 C, skin 36 C or less). Compared with run44 (the one test).
+  - The explanation it tests: the hand-out threads wait for a core because the six kernels take
+    the cores they need (the kernels run 270 to 500 ms a second each). Kept apart, the PPU threads
+    share cores 4-7 with the renderer and each other only.
+  - Predictions if that is right (all at full clock, in the logos, 8 to 28 s, where run44 had
+    sound whole and the clock was not cut):
+    a. the four hand-out threads together wait under 60 ms a second (run44: 100 to 180), none
+       more than 25 (run44: up to 62);
+    b. the timeline's logos window: the round trip's median under 65 us (run44: 72), and the step
+       from the post to a job thread running at 90% under run44's;
+    c. the SPU kernels' wait may rise (six threads on four cores): no prediction on it, but if the
+       step from a job thread running to the next job's start (run44: 32 us median in the logos)
+       grows by more than the PPU side's hops shrink, the round trip will not fall, and b fails.
+  - In the tutorial (the 150 s window and `[runq]` there): the hand-out threads' wait under half
+    of run44's at the same clock (run44: 215 to 527 together at 28 to 49%). Sound blocks a second
+    compared at the same clock level from the `[heat]` lines only (the clock is not under control).
+  - What would say the explanation is wrong: the four still wait 100 ms a second or more together
+    at full clock in the logos. Then they wait on each other, the renderer and the other PPU
+    threads (707 game threads in all), not on the kernels, and test 2's lower kernel priority
+    would not help either.
+  - What would say the wait is real but not the limit: a and b hold, but the tutorial's sound at
+    the same clock does not improve.
+  - Heat is not this test's question (that is `CELLNATIVE_CORES_SPU=0-1`), but the row in
+    `docs/heat.md` gets written as always.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

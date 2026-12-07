@@ -4,8 +4,13 @@ CellNative converts a PS3 game you own into native Android code (static recompil
 [ps3recomp](https://github.com/sp00nznet/ps3recomp)) and runs it with a runtime that stands in for the PS3's
 system software, graphics chip and sound. The first game is SSX (BLUS30849) on a Galaxy Z Fold8.
 
-**Where it stands (December 2026):** SSX boots, plays its intro at a steady 30 fps, gets through the title
-screen and into its main menu. The problems below are what is in the way.
+**Where it stands (7 December 2026):** SSX boots, plays its videos, gets through the menus, finishes the
+tutorial and loads into the first course, with sound. It is not smooth: the phone reaches its "critical"
+heat level within about half a minute of launch and holds the cores to roughly a quarter of their clock
+for the rest of the session. Heat is the one problem in the way of playable; the rest are below.
+
+Note for anyone reading this on `main`: the heat work, including the measurements referred to below, is on
+the `heat-and-sound-work` branch.
 
 ## Test a game (no programming needed)
 
@@ -16,6 +21,22 @@ with the log. A report of a crash at boot is as useful as a success. `docs/sendi
 
 Runtime changes live in `patches/0001-*.patch`, a diff against a pinned ps3recomp commit: check out
 ps3recomp at the commit named in `tools/make_bundle.sh`, apply the patch, and work there.
+
+### 0. Heat, and an app that cannot hold a lower clock (the main problem)
+
+The phone is at thermal level 4 ten to thirty-five seconds after launch and stays there: cores held to
+about a quarter of their clock, the GPU's limit down from 1300 MHz to 222 MHz. The game asks for about
+four cores, nearly all of it the six SPU job-kernel threads that run EA's job manager, which never rest
+because the sound engine's 188 blocks a second are chains of about 57 tiny jobs with a PPU round trip
+between each pair. About 10 W in the first minute; the phone sheds 4 to 6.
+
+What has been measured and what each attempt did, run by run, is in `docs/heat.md` (33 logged runs with
+start temperatures, throttle timings, clocks, frame rates and sound-block counts). `docs/asking-for-help-heat.md`
+is the short version written for people outside the project, with the four questions that would help most.
+In brief: uclamp is refused to an app on this phone, sustained performance mode is absent, Samsung's
+perfsdk works but is Samsung-only and licence-encumbered, and a 75% render scale halved GPU time a frame
+without changing how it feels. Ideas that reduce the work itself, or that get bursty threads into a deeper
+idle state, are the ones worth having.
 
 ### 1. Render targets in 16-bit two-channel formats (graphics)
 
@@ -48,7 +69,11 @@ The Vulkan backend can be tested without a phone: build ps3recomp on Linux with
 `-DPS3RECOMP_RSX_VULKAN=ON -DPS3RECOMP_BUILD_TESTS=ON` and run `test_vulkan_engine_paths` on Mesa's
 lavapipe (`mesa-vulkan-drivers`), with `VK_DRAW_BATCH=0` and `=1`, and under the Khronos validation layer.
 
-### 3. No sound (audio)
+### 3. Sound, now choppy rather than absent (audio)
+
+(Sound plays as of 6 December. What is left is that the game's own mixer delivers too few of its 188
+blocks a second once the phone throttles; that is part of problem 0, and `docs/heat.md` has the
+measurements. The paragraph below is the older account of getting any sound at all.)
 
 `cellAudioInit`, `cellAudioPortOpen` (8 channels) and `cellAudioPortStart` succeed and the mixing thread
 runs, and since 0.6.32 sound is heard, in bursts: about 40 of 200 seconds have non-zero `[audio-peak]`.
@@ -58,6 +83,10 @@ refused because the queue is full, no queue), which separates "the game's thread
 wakes and mixes nothing". Code: `libs/audio/cellAudio.c`, `runtime/syscalls/sys_event.c`.
 
 ### 4. SPU jobs run in the interpreter (CPU)
+
+(Largely done: 105 of 354 job programs ran as compiled code by 0.6.41, and translation bugs found on
+6 December took most of the sound engine out of the interpreter. What remains is making the compiled
+jobs themselves cheaper, which is part of problem 0.)
 
 SSX's six SPU threads run EA's job manager. Its programs are not SPU ELFs: the executable holds 354 raw
 job modules (5 MB of code: audio decoders and mixer, asset decompression, physics, animation, skinning),

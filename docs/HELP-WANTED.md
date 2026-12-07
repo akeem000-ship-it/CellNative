@@ -38,6 +38,10 @@ perfsdk works but is Samsung-only and licence-encumbered, and a 75% render scale
 without changing how it feels. Ideas that reduce the work itself, or that get bursty threads into a deeper
 idle state, are the ones worth having.
 
+`docs/next-tests.md` is an outside read of those notes (7 December): five tests that have not been
+run, starting from the one result that reframes the rest, the freezer run, which showed the sound is
+already short of its 188 blocks a second on a cold phone at nearly full clock.
+
 ### 1. Render targets in 16-bit two-channel formats (graphics)
 
 SSX's main menu computes average brightness (auto exposure) by drawing into `G8B8` colour surfaces

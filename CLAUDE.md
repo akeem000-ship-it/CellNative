@@ -1772,6 +1772,32 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     every 20 s within one run on the course (A, B, A, B), so both halves see the same stretch of
     play and the same heat, and compare each B second with the A seconds beside it. It needs the
     renderer to keep both pipelines for a program and choose at the draw. Not built.
+- The flat pixel program in windows (8 December evening, at the owner's word; pack O = pack N + this,
+  compiled, NOT yet run). `PS3RECOMP_VK_FLAT_PS_TOGGLE=<seconds>` (settings file): from the first
+  present, windows of that many seconds, off, on, off, on...; in an "on" window every pipeline
+  `PS3RECOMP_VK_FLAT_PS` names ("all" when that is unset) draws with the flat pixel program. Each
+  engine pipeline keeps both fragment modules and both sets of variants (`fs_flat`,
+  `variant_flat` in `vk_eng_pipe`), `vk_eng_variant` takes the one of the current window, and the
+  window moves only at a present (`vk_flat_toggle_tick`). The log says `[flat-toggle] the flat pixel
+  program ON at T s (window W)` at each change, and each `[RSX gpu]` line ends `(flat N of M frames)`.
+  `libs/video/rsx_vulkan_backend.c`, in the patch; ninja built it with no warning.
+  - Why: the replay could not give the same run twice; this gives both settings the same stretch of
+    play and the same heat, with the owner simply playing.
+  - The run, written before it: run61's settings (N11: 75% scale, batch 1024, flip pace 30, no present
+    thread) plus `PS3RECOMP_VK_FLAT_PS_TOGGLE=20`, the fan, a cool start, from the save onto the first
+    course, about 3 minutes on the course. The menus are unreadable in "on" windows: wait those out.
+  - How it is read: on the course, each "on" second (flat M of M frames) against the "off" seconds of
+    the windows on either side, leaving out the first 2 s of each window (the GPU's times lag a frame
+    or two, and the first "on" window builds the flat pipelines). Per pass by its number (the course's
+    heaviest: 24, 25, 17, 11, 12) and in all. A pass's draw count has to be about the same in the
+    seconds compared (the same scene).
+  - The predictions (from `docs/heat-hardware.md`): rendering straight to memory, if the heaviest
+    passes keep 70% or more of their GPU time in "on" seconds; per-pixel shading, if they fall under
+    30%; both, in between, and then a GPU profile is still needed. The log's count of flattened
+    programs that had a discard says how much of a fall could be the lost discards instead.
+  - What would make the run unreadable: the course's GPU time swinging by more than 30% between
+    neighbouring "off" windows (the scene changes faster than the windows), a crash or Vulkan error,
+    or pipeline builds in every "on" window (hitches each time, not only the first).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

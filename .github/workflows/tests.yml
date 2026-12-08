@@ -53,7 +53,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang cmake ninja-build python3 libsdl2-dev \
-            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-dev
+            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-dev glslang-tools
 
       - name: ps3recomp at the pinned commit, with our patch
         run: tools/ci_fetch_ps3recomp.sh ps3recomp
@@ -68,13 +68,14 @@ jobs:
 
           # test_vulkan_direct_present and test_vulkan_engine_paths exist only when
           # CMakeLists.txt sets PS3RECOMP_SPIRV_TRANSLATION (glslang found, with the
-          # glslang::glslang and glslang::SPIRV targets: Ubuntu's glslang-dev) and SDL2
+          # glslang::glslang and glslang::SPIRV targets: Ubuntu's glslang-dev, whose
+          # cmake config also needs /usr/bin/glslang from glslang-tools) and SDL2
           # is found (libsdl2-dev). Without them ninja says "unknown target", which does
           # not say which package is missing — so say it here.
           for t in test_vulkan_direct_present test_vulkan_engine_paths; do
             ninja -C hostvk -t targets all 2>/dev/null | grep -q "^$t:" || {
               echo "$t was not generated. The configure output above says why:"
-              echo "  'glslang not found'  -> glslang-dev is missing"
+              echo "  'glslang not found'  -> glslang-dev (and glslang-tools) is missing"
               echo "  'SDL2 not found'     -> libsdl2-dev is missing"
               exit 1
             }

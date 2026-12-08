@@ -1040,6 +1040,33 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
        session): cores 2-3 idle in WFI with `usage` of state1 near 0 and `rejected` near 0
        (the governor never asks for it). Then `CELLNATIVE_ADPF=0` is the next run.
   - My expectation: 1. The state's name says cluster.
+- The heat reading, run (7 December 19:28, `runs6-12-07-run50`; run48's settings on pack G, cool
+  start, the tutorial, 4:30; `idle_samples.txt` beside the log):
+  - Cores 2 and 3 had no game thread and little else: in 42 samples over 270 s the sampler saw a
+    thread running there 1 to 5 times each (Samsung's game service `gos`, the display's commit
+    thread, the compositor, `systemui`, audio); a kernel thread `[adci_thread]` listed in every
+    sample is asleep in D state (2 context switches in its life), not running.
+  - Yet their deeper state was hardly used: entered 5 to 6 times a second, 1.2% of the time;
+    `rejected` 0, `above` (woke before its residency) about 1 a second. Cores 0, 1, 4 and 5 never
+    entered it. Cores 6-7 did, 31 and 66 times a second, 14 and 32% of the time.
+  - Against the three answers written before it:
+    - 3 (a wake-up latency request) is unlikely as a system-wide one: cores 6-7 enter a deeper
+      state whose latency (302 us) is longer than cores 0-5's (222 us), so no request below 302 us
+      held, and the cores' own limit is 0. A request aimed at cluster 0 only is not excluded.
+    - 2 (other threads keep 2-3 awake) is not it: hardly anything ran there.
+    - 1 (the state is the group's) fits in a form not predicted: not refused (`rejected` 0) but
+      seldom chosen. The idle governor (`qcom-cpu-lpm`) offers `medium-cluster0` to a core of
+      cluster 0 only rarely while the cluster's other cores are busy. Read, not proven: the
+      governor's own reasons are not readable over USB.
+  - What this means for the heat: placing threads inside cores 0-5 cannot give any of them the
+    deeper state while the game runs. The heat follows how busy cluster 0 is and at what clock.
+    The levers left are less work on it (the kernels' polling, the hand-off) and a lower clock
+    (Samsung's service: `CELLNATIVE_SPERF_CPU_MAX=2` was the first change the player found
+    smoother, morning test 3). A run with `CELLNATIVE_ADPF=0` would rule out a cluster-only
+    request from the app's own hint session; not run.
+  - Heat in this run: level 4 never came (the second run in a row; run49 the same), skin peak
+    45.7 C. The evening runs have been cooler than the afternoon's from similar starts; the
+    room's temperature is not recorded.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

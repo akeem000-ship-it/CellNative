@@ -1503,6 +1503,25 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     the pacer's present side), so `[RSX gpu]` and `[RSX wait]` say whether the course waits on the
     GPU. In this run, at level 4 with cores at 34%: CPU 405% of a core, spread over the six SPU
     kernels, two PPU job threads, the render thread and the RSX walker (34 to 40% each).
+- The next run, written before it (8 December evening, the user's yes): what the first course waits
+  on. Pack J, run57's settings without `PS3RECOMP_RSX_PRESENT_THREAD=1` (settings
+  `BLUS30849.settings.N10-no-present-thread.txt` in the scratchpad: the flip pacer at 30 and the 75%
+  scale stay), so `[RSX gpu]`, `[RSX wait]` and `[RSX FPS]` are written. Cool start (chip 37.5 C, skin
+  36 C or less), from the save onto the first course, 2 to 3 minutes. Battery mode (Samsung's).
+  - The question: does the course's frame (110 to 160 ms at 6 to 9 flips a second in run56/run57)
+    go on GPU work, or on the CPU side?
+  - GPU-bound: `[RSX gpu]` 80% or more of the frame time (about 100 ms or more a frame at 8 fps),
+    `[RSX FPS]` with most of each frame waiting for the GPU, and the GPU's clock limit in `[heat]`
+    moving the frame rate with it.
+  - CPU-bound: `[RSX gpu]` under half of the frame time, the walker mostly idle between flips, and
+    the time in the game's own threads (`[cpu]`, `[prof]`: the render and simulation threads, the
+    job waits).
+  - My expectation, held loosely: both. The 6 December notes had the course GPU-bound at full clock
+    with two groups of draws at 21 to 25 ms each, yet at 4 to 5 fps, which 50 ms of GPU does not
+    explain. So the GPU is about half and the rest is elsewhere.
+  - What could change besides: without the present thread the walker does the frame cap's sleep
+    again (the pairs of run46); the pacer at the flip should keep them apart. Pairs in `[RSX FPS]`
+    (a long and a short frame in turn) would be a side effect, not the question.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

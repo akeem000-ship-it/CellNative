@@ -47,8 +47,13 @@ for i in range(1, len(jobs)):
         after_prog[names.get(jobs[i-1][4], "?")][1] += 1
         continue
     after_prog[names.get(jobs[i-1][4], "?")][0] += 1
-    r = first_after(recv, p); o = first_after(post, p); w = first_after(wake, o if o else p)
-    ok = r and o and w and r < b and o < b and w < b
+    # each hop's event is the first one after the hop before, so the steps are in order (it used to
+    # take the first post after the event, not after the proxy ran: a post of an earlier round trip
+    # then counted, and step 3 could be negative; docs/fold8-performance-review.md)
+    r = first_after(recv, p)
+    o = first_after(post, r) if r is not None else None
+    w = first_after(wake, o) if o is not None else None
+    ok = r is not None and o is not None and w is not None and p <= r <= o <= w < b
     k = "an event to the proxy in between" + ("" if ok else " (the next job did not wait for the job threads)")
     if ok and g >= 250: k += ", 250 us or more"
     cls[k][0] += 1; cls[k][1] += g

@@ -1702,9 +1702,14 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     every course run, so the heat rows stand (run61: 21 either way).
   - Right, known: a wholly silent second writes no `[audio-feed]` line (that is how run47's silence
     showed). To read as 0 blocks, not as no data. Not changed yet.
-  - Not checked yet: `tools/ftrace_hops.py` accepting a chain whose steps are out of order (a negative
-    step). The 82 to 88 us round trips in the sound's conclusion come from it, so it is next to check
-    and the round trips may have to be counted again. The refresh count after a change from 120 to 60
+  - Right, and fixed, without consequence: `tools/ftrace_hops.py` took the first semaphore post after
+    the event, not after the proxy ran, so a post of an earlier round trip could count and step 3 come
+    out negative. Each hop now takes the first event after the hop before, and the chain must be in
+    order. Counted again with both versions on the five windows the conclusions used (run41 = morning
+    test 3, both windows; run44; run45; run46's tutorial window): 0 to 2 round trips of 1,600 to 5,300
+    change class, and every median, 75% and 90% figure is the same (82, 88, 72, 64, 139 us). The proxy
+    posts only after it has received, so the fault was possible but did not occur. The conclusions
+    stand. Still not checked: the refresh count after a change from 120 to 60
     Hz (every run here stayed at 120). The two converter faults (an apostrophe in a file name, an
     empty ISO).
   - Its item 1 (pack L on the course) is run61. Its stronger form, L with `VK_FLUSH_ROOM_ASYNC=0` and

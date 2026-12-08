@@ -1301,6 +1301,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     picture as the player saw them are not recorded yet. `dumpsys SurfaceFlinger --latency` gave
     nothing for its SurfaceView, so its frame times are not measured.
   - A second run from a cool start (22:11:36, chip 41.2 C, skin 36.5 C) is under way.
+  - The second run (22:11:36, from chip 41.2 C, skin 36.5 C; the player: picture and sound "choppy
+    too"): skin 46.0 C and chip 59 C within 30 s (run55 took over 2 minutes to reach level 3), then the
+    phone held cores 0-5 to 28 to 49% and the GPU to 222 to 282 MHz for the rest of it, and at those
+    clocks the phone cooled to skin 34 to 35 C with the game still running, the six SPU threads at 82
+    to 96% of a core each. When the player played on at about 15 minutes, skin 48 to 50 C and chip 64 C
+    within a minute again. So the same game under an emulator gets hotter sooner and is choppy too.
+- Found while reading the emulator's game mode (7 December 22:30): CellNative's own game mode on the
+  phone was `battery` (`adb shell cmd game list-modes org.cellnative.app`), not `performance` as it
+  was put back after the morning's test; ARMSX3's is `performance`. When it changed is not known (the
+  phone's game service, or a setting). It may be what held the cores to 28 to 31% at heat levels 0 to
+  2 in run49 to run51, which the temperatures did not explain. Not yet tested.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

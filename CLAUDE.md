@@ -1398,6 +1398,9 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     game's death; the default 4 s request lapses by itself.
   - The lifter's switch tables are read forward and unsigned only (entries lost, not wrong ones).
   - `func_00A5CDC0` (read the same morning): see above, the job wait cannot give up early.
+  - Compiled into the build tree the same morning (`ninja`, 365 steps: the SPU kernel and the 354 job
+    programs, which include the scan header, and the five changed runtime files; linked `libmain.so`;
+    no new warning). The next pack (J) is pack I plus these fixes and needs only to be written and sent.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

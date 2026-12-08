@@ -1081,6 +1081,23 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - The sound: about as run45/run46 at the same clock; the limit itself changed little in test 3.
   - What would say the limit does not help the heat: level 4 as early as run46 and the skin as high,
     with the cores held as low in the second minute.
+- The core split with the 2.9 GHz limit, run (7 December 19:45, `runs6-12-07-run51`, pack G,
+  cool start, the tutorial, 4:40):
+  - Heat, as predicted and more: level 2 at most (level 3 and 4 never), skin peak 43.2 C, the day's
+    lowest. But not by the cores being held higher: from 1:05 to the end cores 0-5 were held to 28%
+    of their clock and cores 6-7 to 21%, lower than run45/run46 (28 to 61%). The limit the app asked
+    for (2.9 GHz) was not what held them; the phone's own control went lower, at heat level 2. So
+    the heat level is not the measure of what the phone does to the clocks: run49 and run50 were
+    also held to 28 to 31% without level 4.
+  - The cost: the picture fell to a 26.4 fps median in the tutorial (lowest tenth 23.9), 26.2
+    pictures a second on the screen, 55% held exactly 8 refreshes (run45/run46: 30 fps, 77 to 89%).
+    The prediction (28 to 30) failed. The sound fell to a median 34 blocks a second from 1:00
+    (65 to 76), whole in 10 of the first 30 s.
+  - So the clock limit buys a cool phone with a slower game: at 28% the game cannot keep 30 fps or
+    its sound. Not a setting to keep. Morning test 3 (the limit without the split) felt smoother to
+    the player then; with the split it is worse than the split alone.
+  - The settings file on the phone was put back to the news settings with no core lines and no
+    limit (the core split by default).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

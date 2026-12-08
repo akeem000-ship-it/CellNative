@@ -1824,6 +1824,45 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   `adb shell am start -n org.cellnative.app/org.cellnative.player.LibraryActivity --es play BLUS30849`.
   `classes.dex` rebuilt with javac and d8 as above; the installed `app\player\java` otherwise matched
   this repository. It started run68.
+- The pixel programs as the phone gets them (8 December evening, at the desk; run69, an unattended
+  run of 150 s with `RSX_ENGINE_SHADER_DUMP`, the replay of `course1` to reach the course, started from
+  the PC). From the owner, the same evening: "continue to play by yourself for all future tests".
+  - The course's heaviest passes draw with pipes 194 (passes 24, 25, 26), 119 (5, 6, 16, 17) and 127
+    (11, 24). Pipe 194 is the snow: about 150 instructions, ten texture lookups, four targets.
+  - Every translated pixel program opens with `float4 r[48]; float4 h[48];` and a loop that zeroes
+    them with a variable index (`rsx_fp_decompiler.c`). glslang on the phone is built without its
+    optimizer (`tools/make_bundle.sh`, `ENABLE_OPT=OFF`), so the SPIR-V the driver gets keeps both
+    arrays and the loop (compiled here with the SDK's `glslangValidator -Od`: two 48-entry arrays,
+    an `OpLoopMerge` with only an unroll hint). An array indexed by a variable may be kept in memory
+    instead of registers, and then every register access of the program is a memory access.
+  - The size of the gap it would explain, a rough count: about 1.1 million pixels a frame drawn by
+    the course's heavy passes (840x438 with some overdraw) at about 600 operations each is under 1
+    GFLOP, a fraction of a millisecond for this GPU even at a sixth of its clock; the shading took 29
+    ms (run68). Something costs far more than the arithmetic.
+  - Built (pack P = pack O + this, NOT yet run): `vk_eng_plain_regs` in
+    `libs/video/rsx_vulkan_backend.c` (in the patch) gives each register the program names a
+    variable of its own (`r_3`, `h_0`), zeroed one by one, with nothing indexed by a variable; the
+    arithmetic is unchanged, a program in another shape is left as it was.
+    `PS3RECOMP_VK_PLAIN_REGS=1` rewrites every pixel program; `PS3RECOMP_VK_TOGGLE_PS=plain` with
+    `PS3RECOMP_VK_FLAT_PS_TOGGLE=20` uses it in the "on" windows only, and `[RSX gpu]` then ends
+    `(plain N of M frames)`.
+  - Checked without the game: the C rewrite, built with the NDK and run on the phone over all 238
+    pixel programs of run69's dump, rewrote all 238; each is the same text as an independent rewrite
+    in Python; each compiles with the SDK's `glslangValidator` (HLSL, `-Od`), and none has a 48-entry
+    array or the zeroing loop left (pipe 56 keeps four loops of its own program). ninja built it,
+    no warning.
+  - The run, written before it: unattended. N11b's settings (75% scale, batch 1024, flip pace 30, no
+    present thread) plus `PS3RECOMP_VK_FLAT_PS_TOGGLE=20`, `PS3RECOMP_VK_TOGGLE_PS=plain`, the replay
+    of `course1` from its snapshot, `CELLNATIVE_RUN_SECONDS=270`, the abort at level 4 for 30 s. A cool
+    start, no fan (nobody at the phone). Read as run68: on the course, "on" seconds against the "off"
+    seconds beside them, the first 2 s of each window and mixed seconds left out, per pass by number
+    with its draw count about the same.
+  - If the arrays are kept in memory: the heaviest passes keep 70% or less of their GPU time in the
+    plain windows, and the frame rate there rises (run68's flat windows: 7 to 15% and 29.5 fps cool).
+  - If the driver already puts them in registers: the plain windows within 10% of the off windows.
+    Then the next suspects are the texture lookups (ten a pixel in pipe 194) and full precision.
+  - What would show the rewrite wrong: a picture that changes every 20 s (to the owner's eye later,
+    or a frame rate that falls in the plain windows), a `fragment translation failed` line, a crash.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

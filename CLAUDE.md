@@ -1067,6 +1067,20 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - Heat in this run: level 4 never came (the second run in a row; run49 the same), skin peak
     45.7 C. The evening runs have been cooler than the afternoon's from similar starts; the
     room's temperature is not recorded.
+- The next run, written before it (7 December evening, the user's choice): the core split (the
+  default, pack G) with Samsung's clock limit at level 2 (`CELLNATIVE_SPERF_CPU_MAX=2`: cores 0-5 to
+  2899 MHz of 3628, cores 6-7 to 2880 of 4742). The news settings otherwise, no core lines. Compared
+  with run45 and run46 (the split without the limit) and morning test 3 (the limit without the
+  split). Cool start, straight to the tutorial.
+  - Heat: level 4 later than run46's 1:04 from a start no warmer (or not at all, as in run49 and
+    run50), skin peak under 50.5 C, and the cores held higher in the tutorial than run45/run46's 28
+    to 61% (the limit asks the cluster for less from the start, so the phone has less to cut).
+  - The picture: the limit also takes cores 6-7, where the renderer now runs, from 4.7 to 2.9 GHz.
+    If the renderer needs them, the tutorial falls under 28 fps median; expected: 28 to 30, as the
+    frame waits mostly on the GPU (16 to 23 ms a frame of GPU wait in run45/run46).
+  - The sound: about as run45/run46 at the same clock; the limit itself changed little in test 3.
+  - What would say the limit does not help the heat: level 4 as early as run46 and the skin as high,
+    with the cores held as low in the second minute.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

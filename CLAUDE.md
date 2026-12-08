@@ -1597,6 +1597,8 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     1024 and the deferred framebuffers together took the course from 14.0 to 16.9 fps (21%), the
     present thread being off as in run58. Both are in the build or the settings now: the batch size
     is a setting (`VK_DRAW_BATCH_MAX=1024`), not yet a default; the framebuffer change is in the patch.
+  - The player: "the same" as run59. 15.6 to 16.9 fps (66 to 60 ms a frame) is not a difference a
+    player sees; the frames that stand out are the long ones (p95 114 to 126 ms in all three runs).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

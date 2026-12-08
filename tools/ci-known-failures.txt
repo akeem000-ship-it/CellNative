@@ -2,10 +2,6 @@
 # One name a line. CI fails on any failure that is not here, and says so when a test on
 # this list passes again.
 #
-# Fails at the pinned commit (e85647a) before any change of ours, so not ours:
-test_spu_context_registries
-test_spu_event_producers
-
 # Ours, fixed on heat-and-sound-work on 8 December, so off this list there (CI fails if
 # they fail again). On main they stay listed until the branch is merged:
 #
@@ -20,13 +16,19 @@ test_spu_event_producers
 # Checked on the PC with the NDK's clang (aarch64 Android): eight of the nine ppu_fs fixtures
 # and the guest-call fixture build and link with the fix, and the unlink and guest-call ones
 # fail without it with the errors CI reported. test_ppu_fs_write_retry skips itself on
-# Windows, so it was not built here. None of them has RUN here: CI on arm64 is the first run.
+# Windows, so it was not built here. None of them ran here; the first run was CI on arm64
+# (run 48106521183, commit 7c5df4c, 8 December): all ten passed.
 
 # Not on the list, on purpose:
 #
 # test_spu_dma_repeat asserts that a yield takes under 250 ms. It fails when the suite is
 # run many-at-a-time on a small machine and passes alone, so ci_tests.sh retries every
 # failure once on its own rather than treating it as known.
+#
+# test_spu_context_registries and test_spu_event_producers were on this list as failures of
+# the pinned commit. On the runner they pass: both had failed here only under the load of
+# the whole suite at once, and the retry-alone step clears them. Taken off, same as
+# test_spu_dma_repeat. If either fails again it is a real failure and should say so.
 #
 # Corrects the note that stood here on 8 December: these ten were recorded as failing only
 # on heat-and-sound-work and passing on main. The first CI run on main failed on them, so

@@ -1408,7 +1408,7 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   `ppu_cb_thread_pointer`. `ppu_fs.cpp` now has its own `fs_ms_now` (steady_clock, the same
   monotonic clock); the fixture stubs the call to return `PPU_TLS_TP`. Both in the patch, both trees.
   Built and linked here with the NDK's clang (the old files fail with CI's errors); not run here,
-  CI on this branch's push is the first run. The ten are off `tools/ci-known-failures.txt` on this
+  CI ran them on this branch's push (run 48106521183, commit 7c5df4c): all ten passed on arm64. The ten are off `tools/ci-known-failures.txt` on this
   branch. `ppu_fs.cpp` is compiled into the build tree (pack J has it; no new warning).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the

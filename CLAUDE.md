@@ -1312,6 +1312,12 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   was put back after the morning's test; ARMSX3's is `performance`. When it changed is not known (the
   phone's game service, or a setting). It may be what held the cores to 28 to 31% at heat levels 0 to
   2 in run49 to run51, which the temperatures did not explain. Not yet tested.
+- `func_00A5CDC0`, read at the desk (8 December): it is the job wait's pause, not a time limit. It
+  takes a pointer to a double (seconds); at or below the constant at 0xA5CDB0 it yields
+  (`sys_ppu_thread_yield`, syscall 0x2B), otherwise it sleeps that long times the constant at 0xA5CDB8
+  (syscall 0x8D, microseconds). So the job wait at 0x829E7C waits until the job is done; it cannot
+  give up early and hand the renderer a half-skinned character. The broken character is still not
+  explained; the next places to look are the skinning job's output buffer and the run's timeline.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

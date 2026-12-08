@@ -1552,6 +1552,36 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     not wait).
   - Costs to watch: none expected (the pool and rings are already made at that size); a frame with
     more than 1024 draws still flushes once.
+- The batch of 1024, run (8 December 16:00, run59; run58's settings + `VK_DRAW_BATCH_MAX=1024`, the fan
+  as in run58, a cool start at skin 29.1 C; about 4 min, no fault). The player: "smoother at first".
+  - Scored: the mid-frame wait in a draw fell as predicted, 0.20 times and 9.8 ms a frame against
+    1.44 times and 45.7 (means over the course's `[RSX wait]` lines). The frame rate rose less than
+    predicted: 15.6 fps on average on the course against 14.0, 66 ms a frame against 74 (predicted
+    17 or more, about 50 ms). `[RSX gpu]` 52 ms a frame against 50.
+  - Why less: part of the wait moved. `vk_eng_drop_framebuffers` rose from 2.1 to 9.6 ms a frame
+    (0.84 times a frame in both). Every release of a colour or depth target (`vk_eng_release`) dropped
+    every cached framebuffer, with a flush of the open batch and a wait for the GPU (and the guarded
+    destroy waits for the frame before too). On the course the game renders into a fresh 128x128
+    tile several times a second (run57), and the engine releases a target as often. With the batch at
+    512 the batch was mostly already flushed by then; at 1024 the release does the flush instead.
+  - So run57's conclusion ("evicting old tiles is right and costs little: making a target is not a
+    GPU wait") was half right: making one is not a wait, releasing one was.
+- Fixed at the desk the same evening (pack K, NOT yet run): a released target takes out only the
+  cached framebuffers that name it (a key holds the colour handles and the depth handle), and while a
+  batch that may use them is open or on the GPU they go on a dead list (`s_fb_dead`) and are destroyed
+  after that batch, as released images already were (the open batch's list is reaped at a waited
+  flush; at the present's flush it moves to the in-flight set and is reaped when that is waited for).
+  `vk_eng_forget_framebuffers` in `libs/video/rsx_vulkan_backend.c`, in the patch; `VK_DEFER_DESTROY=0`
+  or a full list (1024) drops them all as before. A target created next records its clear into the
+  open batch; `vk_barrier_image` closes an open render pass first, as for any target made mid-batch.
+  Compiled into the build tree with ninja, no warning.
+  - Predictions for its run (run59's settings, the fan, a cool start, the first course):
+    `vk_eng_drop_framebuffers` in `[RSX wait]` under 1 ms a frame (run59 9.6); the frame on the
+    course about 55 to 58 ms against 66, so 17 fps or more on average (run59 15.6), `[RSX gpu]` as
+    before. The rest of the gap to the GPU's 52 ms is the CPU's own part of a frame.
+  - What would show it wrong: a crash or a Vulkan error (`[RSX vulkan]` lines with a failed call),
+    a picture with stale or wrong targets (a framebuffer used after its target was released), or the
+    wait still there.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

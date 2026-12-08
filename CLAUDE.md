@@ -1643,6 +1643,72 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - From run58 to run61, one change each, the course went from 14.0 to 18.5 fps (74 to 55 ms a frame)
     and the share of seconds with a frame over 100 ms from about 74% to 50%. The player felt no
     difference after run58; the GPU frame time (44 to 50 ms) is the floor all four sit on.
+- Unattended runs (`docs/unattended-runs.md`, from main; 8 December evening, at the desk). All four
+  pieces are in `native/android_entry.cpp`, compiled into the build tree (pack M = pack L + these),
+  NOT yet run on the phone. Each is off unless its setting is in the settings file.
+  - Self-exit: `CELLNATIVE_RUN_SECONDS=<n>`; the log says `[run] complete after <n>s (frames N)`.
+  - Thermal abort: `CELLNATIVE_ABORT_LEVEL=<n>` (with `CELLNATIVE_ABORT_LEVEL_SECONDS`, 10) and
+    `CELLNATIVE_ABORT_HEADROOM=<f>`; the log says `[run] aborted hot at <t>s, level <n>, headroom <f> (by
+    the ... limit)`. Both are checked once a second by a thread of their own (`run_guard_thread`), started
+    before anything else of the game's. They end through `exit(0)`, the game's own quiet exit (the
+    handlers, a 3 s watchdog, the log drained).
+  - Record: `CELLNATIVE_INPUT_RECORD=<name>` writes `CellNative/input/<name>.pad`. Replay:
+    `CELLNATIVE_INPUT_REPLAY=<name>`; the log says `[input] replay <name>: N events, M ms` at the start
+    and `[input] replay finished at M ms (frame F)` at the end, or `replay stopped ... did not complete
+    it`. A person who holds the on-screen controls wins while they hold them, logged as `a person took
+    over at ... ms`.
+  - Where this differs from the spec, written before it runs:
+    - `CELLNATIVE_RUN_SECONDS` counts from the process start, not from guest time, so a game that hangs
+      before its first frame still ends. The safety floor must not depend on the game drawing. A replay
+      script therefore has to be shorter than the run, less the load (the log says `[run] first frame N
+      ms after the start`).
+    - Added: `CELLNATIVE_SAVE_SNAPSHOT=<name>`. A replay is the same run twice only from the same save,
+      and SSX saves while it plays (run55: three saves in play). The first run with a name copies the
+      save folder (`<root>/gamedata/dev_hdd0/home/00000001/savedata`, where `cellSaveData.c` puts it on
+      the phone) to `<root>/.cellnative_snapshots/<name>`. Every later run with the name puts that copy
+      back before the game starts, and keeps the save it replaced as `<name>.replaced`. Without it, the
+      second replay of the acceptance test would start from whatever the first one saved. The setting
+      has to come out of the settings file after a queue, or every start goes back to the snapshot.
+    - Each `.pad` line also carries the frame number, and `CELLNATIVE_INPUT_CLOCK=frames` replays by
+      frame instead of by millisecond. The spec's milliseconds stay the default. If the acceptance test
+      fails by milliseconds (loads take longer when hot, so the game's timeline slides), frames are the
+      second try before calling replay unusable.
+    - Time 0 is the first frame the renderer reports (`ps3recomp_vk_frame_work` is called from the
+      second present on, so one frame after the first picture), the same for recording and replay.
+    - Only the on-screen controls go through this seam. A Bluetooth pad or a keyboard is merged in the
+      runtime (`pad_merge_touch` in `cellPad.c`), so it is neither recorded nor overridden: the
+      recording has to be played on the screen.
+  - Checked without a phone: compiled with the build's own flags, no new warning; the code read once
+    against the spec. Not checked: anything on the phone, including whether the app may write
+    `CellNative/input` (it writes `CellNative/profiles` already).
+  - The build order stands: (1) a run that ends itself at 60 s, with the owner watching; (2) a run with a
+    low abort level so it fires on purpose; (3) a recording, read back by eye; (4) the acceptance test,
+    two replays of one script from the same start temperature, with the same snapshot. If those two do
+    not agree (the course's flips, `[RSX gpu]`'s pass list and its ms within the run-to-run spread),
+    the replay does not carry an A/B and the log will say so here.
+- The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
+  run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
+  not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a
+  flat pixel program?), and run46 was the tutorial, not the first course, so it never compared with a
+  course run. Since run55 every course run has been at 75%, and 75% is what the game would ship with.
+  The 75% against 50% question (`docs/fold8-performance-review.md`, item 2) is a different test, of
+  the scale itself; it would be its own pair.
+- `docs/fold8-performance-review.md` (from main, an outside review of the code at `b8d4d91`), checked:
+  - Right, and fixed (pack M, not run): `AUDIO_PEAK` was on whenever the variable existed, so
+    `AUDIO_PEAK=0` left the ring scans running (four places in `libs/audio/cellAudio.c`; now
+    `cellaudio_peak_on`, which reads the value). No past run set it to 0, so no result changes.
+  - Right, and fixed: `tools/heat.py report` took the game's flips (`guest=`) for the frame rate; it
+    now takes `display=`, and says "fps on the screen". With the flip pacer they were the same in
+    every course run, so the heat rows stand (run61: 21 either way).
+  - Right, known: a wholly silent second writes no `[audio-feed]` line (that is how run47's silence
+    showed). To read as 0 blocks, not as no data. Not changed yet.
+  - Not checked yet: `tools/ftrace_hops.py` accepting a chain whose steps are out of order (a negative
+    step). The 82 to 88 us round trips in the sound's conclusion come from it, so it is next to check
+    and the round trips may have to be counted again. The refresh count after a change from 120 to 60
+    Hz (every run here stayed at 120). The two converter faults (an apostrophe in a file name, an
+    empty ISO).
+  - Its item 1 (pack L on the course) is run61. Its stronger form, L with `VK_FLUSH_ROOM_ASYNC=0` and
+    `=1` from the same start, is what the unattended runs are for.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

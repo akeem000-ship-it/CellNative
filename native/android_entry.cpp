@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include <stdint.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -108,6 +109,90 @@ Java_org_cellnative_player_GameActivity_nativeCaptureFrame(JNIEnv* env, jclass, 
 extern "C" void ps3recomp_touch_pad_set(unsigned buttons, unsigned lx, unsigned ly,
                                         unsigned rx, unsigned ry) __attribute__((weak));
 
+/* ---- unattended runs (docs/unattended-runs.md) -------------------------------------
+ * The on-screen controls' input, recorded to a file and played back, so that two runs of a
+ * test get the same input with nobody at the phone; a run that ends itself, and one that
+ * ends itself when the phone gets too hot. All off unless a setting asks for them:
+ *   CELLNATIVE_INPUT_RECORD=<name>   write every pad change to CellNative/input/<name>.pad
+ *   CELLNATIVE_INPUT_REPLAY=<name>   play that file back on port 0
+ *   CELLNATIVE_INPUT_CLOCK=frames    replay by frame number instead of milliseconds
+ *   CELLNATIVE_RUN_SECONDS=<n>       end the game cleanly n s after the process started
+ *   CELLNATIVE_ABORT_LEVEL=<n>, CELLNATIVE_ABORT_LEVEL_SECONDS=<s> (10), CELLNATIVE_ABORT_HEADROOM=<f>
+ *   CELLNATIVE_SAVE_SNAPSHOT=<name>  start every run from the same save (see save_snapshot)
+ * Only the on-screen controls pass through here: a Bluetooth pad or a keyboard is merged in
+ * the runtime (cellPad.c) and is neither recorded nor overridden.
+ * Time 0 of a recording is the first frame the renderer presents (it reports each one through
+ * ps3recomp_vk_frame_work from the second on), so a replay lines up with the game, not with
+ * how long the pack took to load. Each line also carries the frame number. */
+static struct timespec s_run_t0;                     /* process start (SDL_main) */
+static volatile long long s_first_frame_ns = 0;      /* CLOCK_MONOTONIC of the first frame */
+static volatile unsigned s_frames;                   /* frames presented so far */
+static pthread_mutex_t s_in_mu = PTHREAD_MUTEX_INITIALIZER;
+static FILE* s_rec;                                  /* recording, or NULL */
+static unsigned s_rec_last[5] = { 0, 128, 128, 128, 128 };
+static long long s_rec_last_ms = -100000;
+static int s_rep_on;                                 /* a replay is running */
+static unsigned s_rep_state[5] = { 0, 128, 128, 128, 128 };
+static int s_person_held;                            /* a person holds the on-screen controls */
+static unsigned s_takeovers;
+
+static long long mono_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+static long long ms_since_first_frame(void)
+{
+    const long long f = s_first_frame_ns;
+    return f ? (mono_ns() - f) / 1000000LL : -1;
+}
+
+static void pad_apply(const unsigned v[5])
+{
+    if (ps3recomp_touch_pad_set) ps3recomp_touch_pad_set(v[0], v[1], v[2], v[3], v[4]);
+}
+
+/* Under s_in_mu. */
+static void rec_write(const unsigned v[5], long long ms)
+{
+    if (!s_rec) return;
+    fprintf(s_rec, "%lld %u %u %u %u %u %u\n", ms, v[0], v[1], v[2], v[3], v[4], s_frames);
+    memcpy(s_rec_last, v, sizeof s_rec_last);
+    s_rec_last_ms = ms;
+}
+
+/* The end of a run (self-exit, a hot abort, the game's own exit): close the recording and say
+ * how far a replay got. Safe to call more than once. */
+static void input_finish(void)
+{
+    pthread_mutex_lock(&s_in_mu);
+    if (s_rec) {
+        const long long ms = ms_since_first_frame();
+        rec_write(s_rec_last, ms);
+        fprintf(s_rec, "# end %lld\n", ms);
+        fclose(s_rec);
+        s_rec = NULL;
+        printf("[input] recording closed at %lld ms\n", ms);
+    }
+    if (s_rep_on) {
+        printf("[input] replay stopped at %lld ms before its script ended: this run did not complete it\n",
+               ms_since_first_frame());
+        s_rep_on = 0;
+    }
+    if (s_takeovers) { printf("[input] a person took over the controls %u times during the replay\n", s_takeovers); s_takeovers = 0; }
+    pthread_mutex_unlock(&s_in_mu);
+    fflush(stdout);
+}
+
+static bool pad_held(unsigned b, unsigned lx, unsigned ly, unsigned rx, unsigned ry)
+{
+    /* off centre as cellPad.c counts it (pad_touch_axis) */
+    auto off = [](unsigned a) { return a < 112 || a > 144; };
+    return b || off(lx) || off(ly) || off(rx) || off(ry);
+}
+
 /* GameActivity.nativeSetPad(): the on-screen controls, as PS3 pad port 0 (CELL_PAD_CTRL_*
  * buttons, sticks 0..255 with 128 centred). False if the runtime predates touch input. */
 extern "C" JNIEXPORT jboolean JNICALL
@@ -115,8 +200,125 @@ Java_org_cellnative_player_GameActivity_nativeSetPad(JNIEnv*, jclass, jint butto
                                                      jint lx, jint ly, jint rx, jint ry)
 {
     if (!ps3recomp_touch_pad_set) return JNI_FALSE;
-    ps3recomp_touch_pad_set((unsigned)buttons, (unsigned)lx, (unsigned)ly, (unsigned)rx, (unsigned)ry);
+    const unsigned v[5] = { (unsigned)buttons, (unsigned)lx, (unsigned)ly, (unsigned)rx, (unsigned)ry };
+    pthread_mutex_lock(&s_in_mu);
+    if (s_rep_on) {
+        /* A person wins for as long as they hold something; the replay's state comes back when
+         * they let go. A run a person touched is not a clean run, and the log says so. */
+        if (pad_held(v[0], v[1], v[2], v[3], v[4])) {
+            if (!s_person_held) {
+                s_takeovers++;
+                printf("[input] a person took over the controls at %lld ms\n", ms_since_first_frame());
+            }
+            s_person_held = 1;
+            pad_apply(v);
+        } else {
+            if (s_person_held) printf("[input] the person let go at %lld ms; the replay goes on\n", ms_since_first_frame());
+            s_person_held = 0;
+            pad_apply(s_rep_state);
+        }
+    } else {
+        pad_apply(v);
+        if (s_rec) rec_write(v, ms_since_first_frame());
+    }
+    pthread_mutex_unlock(&s_in_mu);
     return JNI_TRUE;
+}
+
+struct PadEvent { long long t; unsigned v[5]; };
+
+static void* input_thread(void* arg)
+{
+    std::vector<PadEvent>* ev = (std::vector<PadEvent>*)arg;
+    prctl(PR_SET_NAME, "cn input", 0, 0, 0);
+    const char* ck = getenv("CELLNATIVE_INPUT_CLOCK");
+    const bool by_frames = ck && strcmp(ck, "frames") == 0;
+    size_t i = 0;
+    while (!s_first_frame_ns) usleep(20000);
+    for (;;) {
+        pthread_mutex_lock(&s_in_mu);
+        const bool rec = s_rec != NULL, rep = s_rep_on != 0;
+        if (rec) {
+            /* a keepalive line a second, so a missing tail shows */
+            const long long ms = ms_since_first_frame();
+            if (ms - s_rec_last_ms >= 1000) { const unsigned v[5] = { s_rec_last[0], s_rec_last[1], s_rec_last[2], s_rec_last[3], s_rec_last[4] }; rec_write(v, ms); fflush(s_rec); }
+        }
+        if (rep && ev) {
+            const long long now = by_frames ? (long long)s_frames : ms_since_first_frame();
+            while (i < ev->size() && (*ev)[i].t <= now) {
+                memcpy(s_rep_state, (*ev)[i].v, sizeof s_rep_state);
+                if (!s_person_held) pad_apply(s_rep_state);
+                i++;
+            }
+            if (i >= ev->size()) {
+                const unsigned rest[5] = { 0, 128, 128, 128, 128 };
+                memcpy(s_rep_state, rest, sizeof s_rep_state);
+                if (!s_person_held) pad_apply(s_rep_state);
+                s_rep_on = 0;
+                printf("[input] replay finished at %lld ms (frame %u)\n", ms_since_first_frame(), s_frames);
+                fflush(stdout);
+            }
+        }
+        const bool more = s_rec != NULL || s_rep_on;
+        pthread_mutex_unlock(&s_in_mu);
+        if (!more) break;
+        usleep(rep ? 1000 : 200000);
+    }
+    delete ev;
+    return NULL;
+}
+
+static bool input_name_ok(const char* n)
+{
+    if (!n || !*n || strlen(n) > 64) return false;
+    for (const char* c = n; *c; c++)
+        if (!(isalnum((unsigned char)*c) || *c == '-' || *c == '_' || *c == '.') || (c == n && *c == '.')) return false;
+    return true;
+}
+
+static void start_input(const char* game_id)
+{
+    const char* rec = getenv("CELLNATIVE_INPUT_RECORD");
+    const char* rep = getenv("CELLNATIVE_INPUT_REPLAY");
+    if (!rec && !rep) return;
+    if (rec && rep) { printf("[input] both RECORD and REPLAY set: neither is done\n"); return; }
+    const char* name = rec ? rec : rep;
+    if (!input_name_ok(name)) { printf("[input] '%s' is not a usable name (letters, digits, - _ .)\n", name); return; }
+    const std::string dir = "/storage/emulated/0/CellNative/input";
+    const std::string path = dir + "/" + name + ".pad";
+    std::vector<PadEvent>* ev = NULL;
+    if (rec) {
+        mkdir("/storage/emulated/0/CellNative", 0770);
+        mkdir(dir.c_str(), 0770);
+        FILE* f = fopen(path.c_str(), "w");
+        if (!f) { printf("[input] cannot write %s: %s\n", path.c_str(), strerror(errno)); return; }
+        fprintf(f, "# cellnative pad 1\n# game %s\n# ms buttons lx ly rx ry frame\n", game_id);
+        s_rec = f;
+        printf("[input] recording the on-screen controls into %s\n", path.c_str());
+    } else {
+        FILE* f = fopen(path.c_str(), "r");
+        if (!f) { printf("[input] cannot read %s: %s; no replay\n", path.c_str(), strerror(errno)); return; }
+        const char* ck = getenv("CELLNATIVE_INPUT_CLOCK");
+        const bool by_frames = ck && strcmp(ck, "frames") == 0;
+        ev = new std::vector<PadEvent>();
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            if (line[0] == '#') continue;
+            long long ms; unsigned b, lx, ly, rx, ry, fr = 0;
+            const int n = sscanf(line, "%lld %u %u %u %u %u %u", &ms, &b, &lx, &ly, &rx, &ry, &fr);
+            if (n < 6 || (by_frames && n < 7)) continue;
+            PadEvent e = { by_frames ? (long long)fr : ms, { b, lx, ly, rx, ry } };
+            ev->push_back(e);
+        }
+        fclose(f);
+        if (ev->empty()) { printf("[input] %s has no events; no replay\n", path.c_str()); delete ev; return; }
+        std::stable_sort(ev->begin(), ev->end(), [](const PadEvent& a, const PadEvent& b) { return a.t < b.t; });
+        s_rep_on = 1;
+        printf("[input] replay %s: %zu events, %lld %s\n", name, ev->size(), ev->back().t, by_frames ? "frames" : "ms");
+    }
+    pthread_t t;
+    if (pthread_create(&t, NULL, input_thread, ev) == 0) pthread_detach(t);
+    else { printf("[input] no thread: %s\n", strerror(errno)); delete ev; s_rep_on = 0; }
 }
 
 /* GameActivity.nativeStats(): {display fps, game fps, average ms, p95 ms, GPU wait ms},
@@ -484,6 +686,12 @@ static void adpf_set_threads(const std::vector<int32_t>& tids)
 extern "C" __attribute__((visibility("default")))
 void ps3recomp_vk_frame_work(long long work_ns, long long target_ns)
 {
+    if (!s_first_frame_ns) {
+        s_first_frame_ns = mono_ns();
+        printf("[run] first frame %lld ms after the start\n",
+               (s_first_frame_ns - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1000000LL);
+    }
+    __atomic_add_fetch(&s_frames, 1u, __ATOMIC_RELAXED);
     /* Called on the thread that submits to the GPU and waits for it. That thread is not a
      * game thread by name, so it was left at normal priority below six busy SPU threads,
      * and every wake-up from a GPU wait queued behind them. Once: name it and put it above
@@ -1523,6 +1731,169 @@ static void* heat_thread(void*)
     return NULL;
 }
 
+/* ---- the run's own end (docs/unattended-runs.md) -----------------------------------
+ * The app stops itself: nothing outside it (a script on the PC, a cable) has to be alive for a
+ * test run to end. Once a second this thread checks:
+ *   CELLNATIVE_RUN_SECONDS=<n>: n s since the process started (not since the first frame, so
+ *     a game that never draws still ends);
+ *   CELLNATIVE_ABORT_LEVEL=<n>: the throttle level at n or above for
+ *     CELLNATIVE_ABORT_LEVEL_SECONDS (10) in a row;
+ *   CELLNATIVE_ABORT_HEADROOM=<f>: the thermal headroom at f or above (read every 2 s; the
+ *     system may answer NaN to reads closer than 1 s, which are skipped).
+ * Then it closes the input file, logs why, and calls exit(0): the same quiet exit as the game's
+ * own (__wrap_exit: handlers, a 3 s watchdog, the log drained, leave_quietly). */
+static void* run_guard_thread(void*)
+{
+    prctl(PR_SET_NAME, "cn run guard", 0, 0, 0);
+    const char* e;
+    const int run_s = (e = getenv("CELLNATIVE_RUN_SECONDS")) ? atoi(e) : 0;
+    const int ab_level = (e = getenv("CELLNATIVE_ABORT_LEVEL")) ? atoi(e) : 0;
+    int ab_level_s = (e = getenv("CELLNATIVE_ABORT_LEVEL_SECONDS")) ? atoi(e) : 10;
+    if (ab_level_s < 1) ab_level_s = 1;
+    const float ab_head = (e = getenv("CELLNATIVE_ABORT_HEADROOM")) ? (float)atof(e) : 0.f;
+    void* (*acquire)(void) = NULL;
+    int (*level_now)(void*) = NULL;
+    float (*headroom_in)(void*, int) = NULL;
+    void* mgr = NULL;
+    if ((ab_level > 0 || ab_head > 0.f)) {
+        if (void* h = dlopen("libandroid.so", RTLD_NOW)) {
+            *(void**)&acquire     = dlsym(h, "AThermal_acquireManager");
+            *(void**)&level_now   = dlsym(h, "AThermal_getCurrentThermalStatus");
+            *(void**)&headroom_in = dlsym(h, "AThermal_getThermalHeadroom");
+        }
+        if (acquire) mgr = acquire();
+        if (!mgr) printf("[run] no thermal manager on this phone: the hot abort cannot work\n");
+    }
+    long long hot_since = -1;
+    int lv = -1;
+    float hr = -1.f;
+    for (int tick = 0;; tick++) {
+        sleep(1);
+        const long long el = (mono_ns() - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1000000000LL;
+        const char* why = NULL;
+        char msg[160];
+        if (mgr && level_now) lv = level_now(mgr);
+        if (mgr && headroom_in && (tick & 1)) { const float h = headroom_in(mgr, 0); if (h == h) hr = h; }
+        if (ab_level > 0 && lv >= ab_level) {
+            if (hot_since < 0) hot_since = el;
+            if (el - hot_since >= ab_level_s) why = "level";
+        } else hot_since = -1;
+        if (ab_head > 0.f && hr >= ab_head) why = "headroom";
+        if (why) {
+            snprintf(msg, sizeof msg, "[run] aborted hot at %llds, level %d, headroom %.2f (by the %s limit)",
+                     el, lv, hr, why);
+        } else if (run_s > 0 && el >= run_s) {
+            snprintf(msg, sizeof msg, "[run] complete after %llds (frames %u)", el, s_frames);
+        } else continue;
+        input_finish();
+        printf("%s\n", msg);
+        fflush(stdout);
+        exit(0);
+    }
+    return NULL;
+}
+
+static void start_run_guard()
+{
+    if (!getenv("CELLNATIVE_RUN_SECONDS") && !getenv("CELLNATIVE_ABORT_LEVEL") && !getenv("CELLNATIVE_ABORT_HEADROOM"))
+        return;
+    printf("[run] this run ends itself: %s s, abort at level %s for %s s, headroom %s\n",
+           getenv("CELLNATIVE_RUN_SECONDS") ? getenv("CELLNATIVE_RUN_SECONDS") : "no limit",
+           getenv("CELLNATIVE_ABORT_LEVEL") ? getenv("CELLNATIVE_ABORT_LEVEL") : "-",
+           getenv("CELLNATIVE_ABORT_LEVEL_SECONDS") ? getenv("CELLNATIVE_ABORT_LEVEL_SECONDS") : "10",
+           getenv("CELLNATIVE_ABORT_HEADROOM") ? getenv("CELLNATIVE_ABORT_HEADROOM") : "-");
+    pthread_t t;
+    if (pthread_create(&t, NULL, run_guard_thread, NULL) == 0) pthread_detach(t);
+    else printf("[run] no guard thread (%s): this run will NOT end itself\n", strerror(errno));
+}
+
+/* ---- the same save for every run -----------------------------------------------------
+ * CELLNATIVE_SAVE_SNAPSHOT=<name>: a replay is only the same run twice if the game starts from
+ * the same save, and SSX saves while it plays. The first run with a name copies the save folder
+ * to <root>/.cellnative_snapshots/<name>; every later run with that name puts the copy back
+ * before the game starts, keeping what it replaced in <name>.replaced (one, the last). Remove
+ * the setting to play on from the save as it is. */
+static int copy_tree(const std::string& from, const std::string& to, int depth)
+{
+    if (depth > 8) return -1;
+    DIR* d = opendir(from.c_str());
+    if (!d) return -1;
+    mkdir(to.c_str(), 0700);
+    int n = 0;
+    while (struct dirent* de = readdir(d)) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        const std::string a = from + "/" + de->d_name, b = to + "/" + de->d_name;
+        struct stat st;
+        if (lstat(a.c_str(), &st) != 0) { n = -1; break; }
+        if (S_ISDIR(st.st_mode)) { const int k = copy_tree(a, b, depth + 1); if (k < 0) { n = -1; break; } n += k; continue; }
+        if (!S_ISREG(st.st_mode)) continue;
+        FILE* in = fopen(a.c_str(), "rb");
+        FILE* out = in ? fopen(b.c_str(), "wb") : NULL;
+        bool ok = in && out;
+        char buf[65536];
+        size_t r;
+        while (ok && (r = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, r, out) == r;
+        if (in) fclose(in);
+        if (out && fclose(out) != 0) ok = false;
+        if (!ok) { n = -1; break; }
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+
+static void remove_tree(const std::string& path, int depth)
+{
+    if (depth > 8) return;
+    if (DIR* d = opendir(path.c_str())) {
+        while (struct dirent* de = readdir(d)) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            const std::string a = path + "/" + de->d_name;
+            struct stat st;
+            if (lstat(a.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) remove_tree(a, depth + 1);
+            else unlink(a.c_str());
+        }
+        closedir(d);
+    }
+    rmdir(path.c_str());
+}
+
+static void save_snapshot(const char* root)
+{
+    const char* name = getenv("CELLNATIVE_SAVE_SNAPSHOT");
+    if (!name) return;
+    if (!input_name_ok(name) || !root || !*root) { printf("[run] save snapshot: '%s' is not a usable name\n", name); return; }
+    /* where cellSaveData.c keeps the saves: PS3_GAMEDATA_ROOT, or ./gamedata under the root */
+    const char* gd = getenv("PS3_GAMEDATA_ROOT");
+    const std::string saves = (gd && *gd ? std::string(gd) : std::string(root) + "/gamedata") +
+                              "/dev_hdd0/home/00000001/savedata";
+    const std::string dir = std::string(root) + "/.cellnative_snapshots";
+    const std::string snap = dir + "/" + name;
+    mkdir(dir.c_str(), 0700);
+    struct stat st;
+    if (stat(snap.c_str(), &st) != 0) {
+        if (stat(saves.c_str(), &st) != 0) { printf("[run] save snapshot %s: no save folder at %s; nothing kept\n", name, saves.c_str()); return; }
+        const int n = copy_tree(saves, snap, 0);
+        if (n < 0) { remove_tree(snap, 0); printf("[run] save snapshot %s: the copy failed (%s); nothing kept\n", name, strerror(errno)); return; }
+        printf("[run] save snapshot %s taken: %d files from %s; every run with this name starts from it\n", name, n, saves.c_str());
+        return;
+    }
+    const std::string old = snap + ".replaced";
+    remove_tree(old, 0);
+    if (stat(saves.c_str(), &st) == 0 && rename(saves.c_str(), old.c_str()) != 0) {
+        printf("[run] save snapshot %s: could not move the current save aside (%s); the save is left as it is\n", name, strerror(errno));
+        return;
+    }
+    const int n = copy_tree(snap, saves, 0);
+    if (n < 0) {
+        remove_tree(saves, 0);
+        rename(old.c_str(), saves.c_str());
+        printf("[run] save snapshot %s: the copy back failed; the save is left as it was\n", name);
+        return;
+    }
+    printf("[run] save snapshot %s put back: %d files; the save it replaced is in %s\n", name, n, old.c_str());
+}
+
 static void start_heat_report()
 {
     const char* e = getenv("CELLNATIVE_HEAT");
@@ -1548,9 +1919,11 @@ static void start_cpu_report()
 extern "C" __attribute__((visibility("default")))
 int SDL_main(int argc, char** argv)
 {
+    clock_gettime(CLOCK_MONOTONIC, &s_run_t0);
     redirect_output(argc > 3 ? argv[3] : NULL);
     install_crash_report();
     atexit(leave_quietly);
+    atexit(input_finish);               /* registered after, so it runs before leave_quietly */
     if (argc < 2 || !argv[1] || !*argv[1]) {
         printf("[cellnative] no ELF given\n");
         return 1;
@@ -1624,6 +1997,7 @@ int SDL_main(int argc, char** argv)
             fclose(f);
         }
     }
+    start_run_guard();                  /* first: the run ends itself whatever comes next */
     /* Heat tests: the cores and the clock cap of the game's threads (see parse_cores). Here,
      * before this thread starts any other of the game's. */
     const char* cores_s = getenv("CELLNATIVE_CORES");
@@ -1698,6 +2072,15 @@ int SDL_main(int argc, char** argv)
         }
     }
 
+    {
+        std::string gid = argc > 3 && argv[3] ? argv[3] : "";
+        const size_t sl = gid.find_last_of('/');
+        if (sl != std::string::npos) gid = gid.substr(sl + 1);
+        const size_t dt = gid.rfind('.');
+        if (dt != std::string::npos) gid = gid.substr(0, dt);
+        save_snapshot(root);
+        start_input(gid.c_str());
+    }
     start_cpu_report();
     start_heat_report();
     start_request_thread();

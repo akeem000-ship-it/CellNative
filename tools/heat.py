@@ -323,7 +323,9 @@ def read_log(path):
                 recs.append(("heat", n, d))
             elif line.startswith("[RSX FPS]"):
                 d = {}
-                for key, pat in (("fps", r"guest=" + _NUM), ("gpu_wait", r"gpu_wait_ms=" + _NUM)):
+                # display= is pictures presented a second, guest= the game's own flips; the screen is
+                # what the player sees (they differed when frames were dropped or doubled)
+                for key, pat in (("fps", r"display=" + _NUM), ("gpu_wait", r"gpu_wait_ms=" + _NUM)):
                     m = re.search(pat, line)
                     if m:
                         d[key] = float(m.group(1))
@@ -516,7 +518,7 @@ def report(args):
     w = _mean([v for k in b for v in k["watts"]])
     if w is not None:
         print("; %.1f W from the battery" % w, end="")
-    print("; mean %s fps, CPU %s%%, GPU %s ms a frame" % (
+    print("; mean %s fps on the screen, CPU %s%%, GPU %s ms a frame" % (
         _fmt(_mean([v for k in b for v in k["fps"]])),
         _fmt(_mean([v for k in b for v in k["cpu"]])),
         _fmt(_mean([v for k in b for v in k["gpu_ms"]]))))

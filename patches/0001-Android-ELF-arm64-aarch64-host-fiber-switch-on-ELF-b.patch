@@ -112,13 +112,21 @@ index da9c592..a9f96c8 100644
  static inline void ps3_thread_name(const char* fmt, ...) { (void)fmt; }
  #endif
 diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
-index a21adb8..d7cb3d7 100644
+index a21adb8..1a08203 100644
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -438,6 +438,68 @@ static inline float ld_be_f32(const float* p)
+@@ -438,6 +438,76 @@ static inline float ld_be_f32(const float* p)
      return f;
  }
  
++/* AUDIO_PEAK on or off by its value: unset or "0" is off (it used to be on whenever the variable
++ * was set at all, so AUDIO_PEAK=0 left the scans running). The app sets 1 by default. */
++static int cellaudio_peak_on(void)
++{
++    const char* e = getenv("AUDIO_PEAK");
++    return e && *e && *e != '0';
++}
++
 +/* AUDIO_PEAK: how well the title keeps a port fed, counted where the port is read. A title
 + * writes each block a little ahead of the one being read. A block it has not written by the
 + * time it is read plays as 5.3 ms of nothing, and runs of those inside sound are the stutter
@@ -184,17 +192,22 @@ index a21adb8..d7cb3d7 100644
  /* Mix one block from all active ports into s_mix_buffer (stereo float) */
  static void audio_mix_one_block(void)
  {
-@@ -478,6 +540,9 @@ static void audio_mix_one_block(void)
+@@ -478,10 +548,13 @@ static void audio_mix_one_block(void)
          u32 block_offset = block_idx * CELL_AUDIO_BLOCK_SAMPLES * nch;
          float* src = port->buffer + block_offset;
  
-+        { static int s_feed_on = -1; if (s_feed_on < 0) s_feed_on = getenv("AUDIO_PEAK") ? 1 : 0;
++        { static int s_feed_on = -1; if (s_feed_on < 0) s_feed_on = cellaudio_peak_on();
 +          if (s_feed_on) audio_feed_count(&s_feed[p], port->buffer, nblock, nch, block_idx); }
 +
          /* AUDIO_PEAK diag: which blocks of this port's WHOLE ring hold data,
           * vs which block the read cursor is on -- distinguishes "writer never
           * writes" from "writer and reader cycle out of phase". */
-@@ -493,8 +558,13 @@ static void audio_mix_one_block(void)
+-        { static int s_pk = -1; if (s_pk < 0) s_pk = getenv("AUDIO_PEAK") ? 1 : 0;
++        { static int s_pk = -1; if (s_pk < 0) s_pk = cellaudio_peak_on();
+           if (s_pk) { static _Thread_local unsigned _c;
+             if ((++_c % 400) == 0) {
+                 char map[36]; u32 b;
+@@ -493,8 +566,13 @@ static void audio_mix_one_block(void)
                      map[b] = nz ? '#' : '.';
                  }
                  map[b] = 0;
@@ -210,7 +223,7 @@ index a21adb8..d7cb3d7 100644
              } } }
  
  #ifdef _WIN32   /* reported by the Windows mix thread's AUDIO_RATE */
-@@ -560,6 +630,11 @@ static void audio_mix_one_block(void)
+@@ -560,6 +638,11 @@ static void audio_mix_one_block(void)
   * Mixing thread
   * -----------------------------------------------------------------------*/
  
@@ -222,7 +235,7 @@ index a21adb8..d7cb3d7 100644
  static void audio_notify_event_queues(void)
  {
      /* Push the audio-period event (data1 = CELL_AUDIO_EVENT_MIX = 0) to each
-@@ -569,12 +644,48 @@ static void audio_notify_event_queues(void)
+@@ -569,12 +652,48 @@ static void audio_notify_event_queues(void)
      for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {
          if (!s_notify_queues[i].in_use) continue;
          uint32_t qid = sys_event_find_queue_by_key(s_notify_queues[i].key);
@@ -274,7 +287,16 @@ index a21adb8..d7cb3d7 100644
  /* The loudest sample of the block just mixed (AUDIO_PEAK). */
  static float audio_mix_peak(void)
  {
-@@ -700,6 +811,7 @@ static void* audio_mix_thread_func(void* arg)
+@@ -648,7 +767,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+         audio_mix_one_block();
+         /* AUDIO_PEAK=1: report the mixed block's peak amplitude periodically so
+          * "is any port producing sound" is answerable (LBP Bink movie audio). */
+-        { static int _ap = -1; if (_ap < 0) _ap = getenv("AUDIO_PEAK") ? 1 : 0;
++        { static int _ap = -1; if (_ap < 0) _ap = cellaudio_peak_on();
+           if (_ap) { static unsigned _n = 0; const float pk = audio_mix_peak();
+             if ((++_n % 200) == 0 || (pk > 0.001f && _n < 40))
+                 fprintf(stderr, "[audio-peak] block#%u peak=%.4f\n", _n, pk); } }
+@@ -700,6 +819,7 @@ static void* audio_mix_thread_func(void* arg)
      audio_pace_init(&pacer, now_ns);
  
      unsigned long blocks = 0; float peak = 0.0f;
@@ -282,8 +304,12 @@ index a21adb8..d7cb3d7 100644
      while (s_mix_thread_running) {
          clock_gettime(CLOCK_MONOTONIC, &clock);
          now_ns = (uint64_t)clock.tv_sec * ns_per_second + (uint64_t)clock.tv_nsec;
-@@ -737,7 +849,10 @@ static void* audio_mix_thread_func(void* arg)
-         { static int pk_on = -1; if (pk_on < 0) pk_on = getenv("AUDIO_PEAK") ? 1 : 0;
+@@ -734,10 +854,13 @@ static void* audio_mix_thread_func(void* arg)
+         audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+         audio_notify_event_queues();
+         /* AUDIO_PEAK=1: the loudest sample of every second of mixed output (187.5 blocks of 256). */
+-        { static int pk_on = -1; if (pk_on < 0) pk_on = getenv("AUDIO_PEAK") ? 1 : 0;
++        { static int pk_on = -1; if (pk_on < 0) pk_on = cellaudio_peak_on();
            if (pk_on) {
                const float pk = audio_mix_peak(); if (pk > peak) peak = pk;
 -              if (++blocks % 188 == 0) { fprintf(stderr, "[audio-peak] %lu s: peak %.4f\n", blocks / 188, peak); peak = 0.0f; }

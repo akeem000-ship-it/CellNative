@@ -4,6 +4,9 @@ CellNative converts a PS3 game the user owns into a pack (`.cnpack`) on a Window
 Android app (`org.cellnative.app`) runs the packs. It is built on ps3recomp (static recompilation
 of the game's PPU and SPU code to C++, plus an HLE runtime and a Vulkan renderer).
 
+For Galaxy Z Fold8 heat, sound and 30 fps work, start with the
+[three-pass code review and next phone tests](docs/fold8-performance-review.md).
+
 ## Rules that do not bend
 
 - Game files, keys, decrypted EBOOTs and converted packs never go into this repository, an issue,

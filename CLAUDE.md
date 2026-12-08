@@ -1480,6 +1480,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would show it wrong: churn still 5 or more a second (the tiles are more than 256, or they
     are re-made for another reason, e.g. a format or size change), or a crash or missing picture
     (memory).
+- Pack J's run (8 December 15:19, run57; N9 settings, battery mode, started warm at skin 41.2 C;
+  from the save onto the first course, about 4 min, no fault). Scored against what was written before:
+  - The table: WRONG. `surface table full` came again (6 lines) during the course's loading, and on
+    the course 3 to 7 targets were created and as many released a second, as in run56.
+  - Why: the tiles are not a set of about 200. Every one is made once, at an address 64 KB past the
+    last (257 different addresses in this run, still rising when it ended): the game renders into a
+    fresh 128x128 tile in a stream through memory and moves on. Evicting the old ones is right, and
+    no table size stops that. During the load nothing is presented, so the engine's frame count
+    stands still, everything made then counts as "used this frame", and none can be evicted. That is
+    where the "none evicted" lines come from, with 64 or 256. My reading of run56 ("about 200, a
+    bigger table holds them") was wrong.
+  - The picture and the frame rate: as run56. The player: "still choppy, looks the same as this
+    morning". 6 to 9 flips a second on the course, every one after its slot, nearly every picture
+    held 9 refreshes or more.
+  - Put back to 64 in the sources, the patch and the build tree the same evening (no gain shown, so
+    every run keeps the same table). Pack J on the phone still has 256.
+  - What the course spends its time on is still not measured: the present thread stops `[RSX gpu]`.
+    The next run on the course should go without `PS3RECOMP_RSX_PRESENT_THREAD` (and so without
+    the pacer's present side), so `[RSX gpu]` and `[RSX wait]` say whether the course waits on the
+    GPU. In this run, at level 4 with cores at 34%: CPU 405% of a core, spread over the six SPU
+    kernels, two PPU job threads, the render thread and the RSX walker (34 to 40% each).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

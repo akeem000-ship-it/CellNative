@@ -652,10 +652,10 @@ index 53bbaf8..ded6a9e 100644
  /* Old / non-_2 variants from earlier SDK builds — same semantics. */
  s32 cellSaveDataAutoSave(u32 version, const char* dirName,
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a6..35b262f 100644
+index f8a97a6..82d534f 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
-@@ -40,8 +40,23 @@ extern u32 ppu_vm_size;
+@@ -40,8 +40,18 @@ extern u32 ppu_vm_size;
  
  /* ------------------------------------------------------------------------- */
  
@@ -664,14 +664,9 @@ index f8a97a6..35b262f 100644
 +/* A title whose frame draws into more targets than this defines larger tables at build
 + * time (-DRSX_DRAW_ENGINE_SURFACES=N, -DRSX_DRAW_ENGINE_ZDEPTHS=N): with every entry in
 + * use this frame a new target gets no slot and is not drawn, and with eviction the same
-+ * targets are destroyed and remade every frame.
-+ * Colour was 64. SSX's first course renders into about 200 targets of 128x128, one at each
-+ * 64 KB step from 0x0B503400 on, and with 64 entries the engine evicted and remade one about
-+ * every frame for the whole course (run56, 8 December: 5 to 10 creates and as many releases a
-+ * second, and "every entry was used this frame or the last, none evicted" too). 256 holds
-+ * them; a 128x128 target is 64 KB. The lookups walk only the entries in use. */
++ * targets are destroyed and remade every frame. */
 +#ifndef RSX_DRAW_ENGINE_SURFACES
-+#define RSX_DRAW_ENGINE_SURFACES 256
++#define RSX_DRAW_ENGINE_SURFACES 64
 +#endif
 +#ifndef RSX_DRAW_ENGINE_ZDEPTHS
 +#define RSX_DRAW_ENGINE_ZDEPTHS 64
@@ -681,7 +676,7 @@ index f8a97a6..35b262f 100644
  #define ENG_MAX_TEXTURES   RSX_DRAW_ENGINE_TEXTURE_CACHE
  #define ENG_MAX_VTEXTURES  64
  #define ENG_MAX_PIPELINES  8192
-@@ -957,6 +972,20 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+@@ -957,6 +967,20 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
   * vtable path's target_for binds by. Resolution stops at the first member
   * that cannot be created, as that path stops at the first gap. Returns how
   * many were resolved, or 0. */
@@ -702,7 +697,7 @@ index f8a97a6..35b262f 100644
  static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
  {
      rsx_dsp_surface sf;
-@@ -966,6 +995,21 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+@@ -966,6 +990,21 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
      const u32 sel = (sf.color_target == CELL_GCM_SURFACE_TARGET_1) ? 1u : 0u;
      const rsx_be_format fmt = eng_surface_format(sf.color_format);
      const u32 aa_grid = sf.aa_sx | (sf.aa_sy << 8);
@@ -724,7 +719,7 @@ index f8a97a6..35b262f 100644
      const u32 first = eng_surface_get(sf.color_location[sel], sf.color_offset[sel],
                                        sf.clip_w, sf.clip_h, fmt, sf.color_pitch[sel], aa_grid);
      if (first == ENG_INVALID) return 0;
-@@ -1272,7 +1316,12 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
+@@ -1272,7 +1311,12 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
  static u32 eng_zdepth_snapshot(u32 slot, u32 tex_w, u32 tex_h)
  {
      eng_zdepth* z = &g.zdepths[slot];
@@ -738,7 +733,7 @@ index f8a97a6..35b262f 100644
      /* The texture covers the top-left tex_w x tex_h of the zeta. The host
       * depth target is at least canvas-sized (eng_zdepth_get), so a 128x160
       * shadow map lives in the corner of a 1280x720 image; resolving all of it
-@@ -3093,6 +3142,23 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3093,6 +3137,23 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              }
              const u32 conv = eng_zdepth_as_color((u32)zsrc, &t);
              if (conv) { textures[u] = conv; continue; }
@@ -762,7 +757,7 @@ index f8a97a6..35b262f 100644
              if (eng_zdepth_to_guest((u32)zsrc)) {
                  textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                                 t.width, t.height, t.mipmaps, t.pitch,
-@@ -3225,13 +3291,41 @@ static struct {
+@@ -3225,13 +3286,41 @@ static struct {
      char first[2048];
  } s_pd;
  
@@ -805,7 +800,7 @@ index f8a97a6..35b262f 100644
          snprintf(path, sizeof path, "%s/draws.txt", s_pd.dir);
          s_pd.draws_log = fopen(path, "w");
      }
-@@ -3386,15 +3480,7 @@ static void pd_close_pass(void)
+@@ -3386,15 +3475,7 @@ static void pd_close_pass(void)
      fflush(s_pd.index);
      s_pd.pass++;
      s_pd.open = 0;
@@ -822,7 +817,7 @@ index f8a97a6..35b262f 100644
  }
  
  /* PS3RECOMP_ENG_POLY_OFFSET=0: draw without the guest's polygon offset (the
-@@ -3495,7 +3581,8 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3495,7 +3576,8 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
              }
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
@@ -832,7 +827,7 @@ index f8a97a6..35b262f 100644
              t.remap & 0xFFFFu, t.wrap >> 28, src);
      }
  }
-@@ -3506,6 +3593,15 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3506,6 +3588,15 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
  static void pd_present(u32 presented)
  {
      if (s_pd.state == 0) pd_capturing();
@@ -848,7 +843,7 @@ index f8a97a6..35b262f 100644
      if (s_pd.state == 1 && !s_pd.after_s && g.guest_draws >= s_pd.min_draws) {
          if (pd_open_index())
              fprintf(s_pd.index, "frame %u (after a frame of %u guest draws)\n",
-@@ -3521,6 +3617,7 @@ static void pd_present(u32 presented)
+@@ -3521,6 +3612,7 @@ static void pd_present(u32 presented)
          fprintf(s_pd.index, "present%03u: surface %u 0x%08X, %u guest draws\n",
                  s_pd.pass, presented, g.surfaces[presented].offset, g.guest_draws);
          fflush(s_pd.index);
@@ -856,7 +851,7 @@ index f8a97a6..35b262f 100644
      }
  }
  
-@@ -3681,6 +3778,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3681,6 +3773,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
  
      rsx_be_render_state rs;
      rsx_draw_engine_decode_render_state(&g.rsx, &rs);
@@ -864,7 +859,7 @@ index f8a97a6..35b262f 100644
  
      rsx_dsp_viewport vp;
      rsx_dsp_get_viewport(&g.rsx, &vp);
-@@ -3897,6 +3995,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3897,6 +3990,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
  
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(&g.rsx, &sf);

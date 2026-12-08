@@ -1496,6 +1496,8 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     held 9 refreshes or more.
   - Put back to 64 in the sources, the patch and the build tree the same evening (no gain shown, so
     every run keeps the same table). Pack J on the phone still has 256.
+    CI failed on the 256 push (run 48151095567, commit a104372): `test_full_tables_evict_the_oldest`
+    in `libs/video/tests/test_rsx_draw_engine.c` assumes a 64-entry colour table. The revert puts it back.
   - What the course spends its time on is still not measured: the present thread stops `[RSX gpu]`.
     The next run on the course should go without `PS3RECOMP_RSX_PRESENT_THREAD` (and so without
     the pacer's present side), so `[RSX gpu]` and `[RSX wait]` say whether the course waits on the

@@ -1,0 +1,53 @@
+== test 1 of 5: new idle mode (run39, BLUS30849.settings.M1-news.txt, build A); started at chip 39.0 C, skin 36.7 C; pulled 04:43:01
+[cellnative] setting CELLNATIVE_PACK=made by CellNative 0.6.41 on 2026-12-06 23:52; app 0.6.41
+sound blocks of 188: first 40 s 77 to 188 (all 188 in 26 of 35 s); 40 to 90 s 56 to 188 (all 188 in 2 of 36 s); after 90 s 25 to 90 (all 188 in 0 of 61 s)
+CPU 259 to 492% of a core (mean 400%), SPU threads 172 to 347% (mean 257%)
+news: groups 0; count up 653726, list 222296; woke a sleeper 161717, left to a looker 598406, nobody 115899; more wakes 283695, passed on 804521
+picture: 149 frame-rate lines, 12.8 to 30.6 a second; 114 of them waited 10 ms or more for the GPU (12.8 to 30.6 a second there, wait up to 61 ms)
+GPU time a frame: busiest quarter of the lines 45.2 to 70.8 ms; pass sizes seen: 1120x584 (616), 1280x720 (70), 560x292 (60), 16x16 (2), 1024x1024 (2)
+heat level: highest 4, level 4 first at 35 s
+crash lines: 0
+skin 36.7 -> 45.8 C (peak 49.5) over 2 min; level 1 at 0:11, level 2 at 0:16, level 3 at 0:26, level 4 at 0:31; mean 25 fps, CPU 400%, GPU 29 ms a frame
+
+== test 2 of 5: 3D drawn at 75 percent size (run40, BLUS30849.settings.M4-news-scale75.txt, build A); started at chip 33.3 C, skin 32.4 C; pulled 06:50:30
+[cellnative] setting CELLNATIVE_PACK=made by CellNative 0.6.41 on 2026-12-06 23:52; app 0.6.41
+sound blocks of 188: first 40 s 122 to 188 (all 188 in 22 of 32 s); 40 to 90 s 11 to 115 (all 188 in 0 of 46 s); after 90 s 21 to 77 (all 188 in 0 of 44 s)
+CPU 244 to 469% of a core (mean 390%), SPU threads 161 to 293% (mean 237%)
+news: groups 0; count up 584602, list 269162; woke a sleeper 170214, left to a looker 544979, nobody 138571; more wakes 249122, passed on 744288
+picture: 133 frame-rate lines, 22.1 to 30.8 a second; 99 of them waited 10 ms or more for the GPU (22.9 to 30.8 a second there, wait up to 30 ms)
+GPU time a frame: busiest quarter of the lines 24.9 to 30.2 ms; pass sizes seen: 840x438 (626), 960x540 (47), 420x219 (27), 768x768 (3), 12x12 (1)
+heat level: highest 4, level 4 first at 65 s
+[cellnative] setting PS3RECOMP_RSX_SCALE=75 (from CellNative/settings/BLUS30849.txt)
+[RSX vulkan] engine: targets held at 75% of the game's size, 1280x720 as 960x540 (PS3RECOMP_RSX_SCALE)
+crash lines: 0
+skin 32.2 -> 44.0 C (peak 49.8) over 2 min; level 1 at 0:20, level 2 at 0:30, level 3 at 0:35, level 4 at 1:00; mean 29 fps, CPU 391%, GPU 18 ms a frame
+
+== test 3 of 5: CPU clock limited to 2.9 GHz (run41, BLUS30849.settings.M2-news-cap2.txt, build A); started at chip 35.4 C, skin 36.4 C; pulled 06:58:03
+[cellnative] setting CELLNATIVE_PACK=made by CellNative 0.6.41 on 2026-12-06 23:52; app 0.6.41
+sound blocks of 188: first 40 s 122 to 188 (all 188 in 26 of 38 s); 40 to 90 s 9 to 188 (all 188 in 5 of 42 s); after 90 s 32 to 78 (all 188 in 0 of 57 s)
+CPU 272 to 458% of a core (mean 400%), SPU threads 182 to 340% (mean 250%)
+news: groups 0; count up 660667, list 255083; woke a sleeper 176745, left to a looker 608365, nobody 130640; more wakes 286847, passed on 787633
+picture: 145 frame-rate lines, 14.4 to 31.0 a second; 120 of them waited 10 ms or more for the GPU (14.4 to 31.0 a second there, wait up to 48 ms)
+GPU time a frame: busiest quarter of the lines 37.9 to 59.6 ms; pass sizes seen: 1120x584 (678), 560x292 (55), 1280x720 (50), 16x16 (2), 1024x1024 (1)
+heat level: highest 4, level 4 first at 50 s
+[clock-limit] Samsung performance service v0.9.0 (initialize said true); clock limits before any request: cores from 0 3628 of 3628 MHz, cores from 6 4742 of 4742 MHz, GP
+[clock-limit] request 1: CPU level 2 for 4000 ms, asked again every 2000 ms: add 0, start 0 (0 is accepted); a second later: cores from 0 2745 of 3628 MHz, cores from 6 2
+crash lines: 0
+skin 34.5 -> 44.8 C (peak 49.2) over 2 min; level 1 at 0:22, level 2 at 0:27, level 3 at 0:37, level 4 at 0:47; mean 27 fps, CPU 400%, GPU 25 ms a frame
+
+== test 4 of 5: 75 percent size and the clock limit together (run42, BLUS30849.settings.M5-news-scale75-cap2.txt, build A); started at chip 35.7 C, skin 36.3 C; pulled 07:05:43
+[cellnative] setting CELLNATIVE_PACK=made by CellNative 0.6.41 on 2026-12-06 23:52; app 0.6.41
+(the build was not checked at the game's start)
+sound blocks of 188: first 40 s 132 to 188 (all 188 in 8 of 38 s); 40 to 90 s 23 to 173 (all 188 in 0 of 40 s); after 90 s 18 to 76 (all 188 in 0 of 30 s)
+CPU 269 to 494% of a core (mean 393%), SPU threads 180 to 326% (mean 251%)
+news: groups 0; count up 576191, list 224998; woke a sleeper 165072, left to a looker 511408, nobody 124709; more wakes 243711, passed on 667362
+picture: 136 frame-rate lines, 18.3 to 30.6 a second; 95 of them waited 10 ms or more for the GPU (18.3 to 30.4 a second there, wait up to 31 ms)
+GPU time a frame: busiest quarter of the lines 33.5 to 47.3 ms; pass sizes seen: 840x438 (633), 420x219 (57), 960x540 (48), 6x3 (3), 210x110 (2)
+heat level: highest 4, level 4 first at 35 s
+[cellnative] setting PS3RECOMP_RSX_SCALE=75 (from CellNative/settings/BLUS30849.txt)
+[RSX vulkan] engine: targets held at 75% of the game's size, 1280x720 as 960x540 (PS3RECOMP_RSX_SCALE)
+[clock-limit] Samsung performance service v0.9.0 (initialize said true); clock limits before any request: cores from 0 3628 of 3628 MHz, cores from 6 4742 of 4742 MHz, GP
+[clock-limit] request 1: CPU level 2 for 4000 ms, asked again every 2000 ms: add 0, start 0 (0 is accepted); a second later: cores from 0 2899 of 3628 MHz, cores from 6 2
+crash lines: 0
+skin 37.7 -> 46.9 C (peak 49.2) over 2 min; level 1 at 0:11, level 2 at 0:16, level 3 at 0:31, level 4 at 0:35; mean 27 fps, CPU 394%, GPU 22 ms a frame
+

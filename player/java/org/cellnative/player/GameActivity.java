@@ -38,6 +38,7 @@ public class GameActivity extends SDLActivity {
     private View panel;
     private boolean overlayOn, statsWork = true;
     private long sessionStart;
+    private ClockLimit clockLimit;
 
     /** {display fps, game fps, average frame ms, 95th percentile ms}; -1 until known. In android_entry.cpp. */
     private static native float[] nativeStats();
@@ -73,6 +74,24 @@ public class GameActivity extends SDLActivity {
         overlayOn = Settings.get(this, game(), Settings.OVERLAY).equals("on");
         capNow = Settings.get(this, game(), Settings.CAP);
         applyRefreshRate(Settings.get(this, game(), Settings.HZ));
+        // Heat test (docs/heat.md): Android's sustained performance mode. The system is asked to hold a level it
+        // can keep up for a long session instead of running flat out and then throttling. Off unless
+        // CELLNATIVE_SUSTAINED=1 is in the game's Extra settings or in CellNative/settings/<ID>.txt.
+        if ("1".equals(setting("CELLNATIVE_SUSTAINED"))) {
+            String how;
+            try {
+                getWindow().setSustainedPerformanceMode(true);
+                how = "asked for";
+            } catch (Throwable t) {
+                how = "refused: " + t;
+            }
+            final String said = how;
+            ui.postDelayed(() -> logLine("[cellnative] sustained performance mode " + said + " (CELLNATIVE_SUSTAINED)"), 3000);
+        }
+        // Heat test (docs/heat.md): a limit on the CPU's and the GPU's clock through the performance service a
+        // Samsung phone carries. Off unless a CELLNATIVE_SPERF_* setting asks for it (see ClockLimit).
+        clockLimit = ClockLimit.begin(this, setting("CELLNATIVE_SPERF_CPU_MAX"), setting("CELLNATIVE_SPERF_GPU_MAX"),
+                setting("CELLNATIVE_SPERF_MS"), setting("CELLNATIVE_SPERF_PROBE"), this::logLine);
         setRequestedOrientation(orientation());
         sessionStart = System.currentTimeMillis();
         ViewGroup layout = (ViewGroup) getContentView();
@@ -223,14 +242,54 @@ public class GameActivity extends SDLActivity {
 
     private static java.io.FileOutputStream gameLog;
 
-    /** One line into the game's log: the native side sends file descriptor 1 there. */
-    private void logScreen(String why) {
+    /** A NAME=value setting of this game, as the native side sees it: the game's own settings, then
+     *  CellNative/settings/<ID>.txt on the phone's storage, which wins (see android_entry.cpp). Null: not set. */
+    private String setting(String name) {
+        String found = null;
         try {
-            if (gameLog == null) gameLog = new java.io.FileOutputStream(java.io.FileDescriptor.out);   // kept open
-            gameLog.write(("[cellnative] screen (" + why + "): " + screenState() + "\n").getBytes("UTF-8"));
+            for (String line : Settings.environment(this, game()).split("\n"))
+                if (line.startsWith(name + "=")) found = line.substring(name.length() + 1).trim();
+        } catch (Exception ignored) {
+        }
+        try {
+            String id = Library.logFile(this, game().id).getName();
+            if (id.lastIndexOf('.') > 0) id = id.substring(0, id.lastIndexOf('.'));
+            File f = new File(android.os.Environment.getExternalStorageDirectory(), "CellNative/settings/" + id + ".txt");
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    line = line.trim();
+                    if (line.startsWith(name + "=")) found = line.substring(name.length() + 1).trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return found;
+    }
+
+    /** One line into the game's log, appended to the log file itself (the native side opens it for
+     *  appending too, a moment after the game starts), and to logcat. Lines written to file descriptor 1
+     *  from here, which the native side sends to the log, never showed up in one. */
+    private synchronized void logLine(String line) {
+        android.util.Log.i("CellNative", line);
+        try {
+            if (gameLog == null) gameLog = new java.io.FileOutputStream(Library.logFile(this, game().id), true);   // kept open
+            gameLog.write((line + "\n").getBytes("UTF-8"));
             gameLog.flush();
         } catch (Exception ignored) {
         }
+    }
+
+    private void logScreen(String why) {
+        String state;
+        try { state = screenState(); } catch (Exception e) { state = "not readable: " + e; }
+        logLine("[cellnative] screen (" + why + "): " + state);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (clockLimit != null) clockLimit.end();
+        super.onDestroy();
     }
 
     @Override

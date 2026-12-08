@@ -169,6 +169,30 @@ patch the chain's hottest kinds — `spusubmix` is 38 of the 57 jobs in a block 
 being slower per job, or absent for the plug-ins that matter; both show up at once in
 `[audio-feed]`.
 
+**Answer, read from the game's code (7 December, at the desk; nothing run):** no. None of SSX's
+sound DSP plug-ins has a PPU implementation, so no `PS3_PATCH32` line moves one to the PPU.
+
+- `0x01B85E1C` is not a plug-in table. It is the type word (+0x20: 0 = PPU job, 1 = SPU job) of
+  the fourth of four 0x54-byte job descriptors that `func_00721984` fills in at run time:
+  "AudCorMixJob" (0x01B85D00, SPU), "AudCorPreMixJob" and "AudCorPostMixJob" (both already PPU),
+  and the empty sync job (0x01B85DFC). The patch turns that last one from 1 to 0.
+- The mix job is always given type 1 and the `spumixer` module (`func_007050F4`:
+  `func_008288E4(0x01B85D00, 1, 0x015B5680, 0x3380)`). Its type word is 0x01B85D20, but
+  `01B85D20:1:0` would make the PPU jump into SPU code. Do not use it.
+- The plug-ins (SubMix, Gain, Send, GainFader, Pan2D1, Pan3D, Compressor1, the filters) are
+  records in .data at about 0x01AACD00 to 0x01AB3360. Each has a name, two PPU functions, the SPU
+  module and its size, parameter tables, a four-character code and flags.
+  - The two PPU functions return the instance size and set an instance up.
+  - Their method tables hold only generic base-class entries (a no-op, "return 0", destructors).
+  - There is no PPU process method.
+- The controller nodes (envelope, expression, LFO, merge) look the same. They were only skimmed,
+  so "no PPU path" there is medium confidence.
+- Not checked: how the separate `spusubmix` job starts in the timeline (38 a block) come out of
+  the mix job.
+
+So the lever this test was after (fewer PPU round trips) can only come from the runtime: the
+hand-off short-circuit in CLAUDE.md.
+
 ## A free control run
 
 Every run so far has had the CPU profiler on (`CELLNATIVE_PROFILE=1`, about 480 samples a
@@ -214,3 +238,29 @@ What the conclusion should contain:
 Put it in `CLAUDE.md` where you keep the state, and say in the hourly update that it is there.
 Then run that one test, not a combination: a combination that comes out well tells you nothing
 about which part did it, and there have now been enough combinations.
+
+---
+
+## Added 8 December: a second note beside this one
+
+`docs/cpu-levers.md` is the companion to this note, written the same way (from the repository
+alone, after the runs of 7 December and the code review of the 8th). This note is about *where
+the work goes*; that one is about *making the same work cheaper*, and the two do not depend on
+each other.
+
+The short version, because it should not wait for a conclusion here:
+
+- **PGO is built into the converter, documented in `docs/performance.md`, and has never been
+  run.** No log has ever had a `[pgo]` line; `CLAUDE.md` mentions it zero times. 48,935 lifted
+  functions in a 1.1 GB `libmain.so` are compiled with the compiler guessing every branch.
+  One counting build, one play session, one convert.
+- **Perfetto** records `sched_switch`, `sched_waking`, `cpu_idle` and `cpufreq` from the kernel
+  and is already on the phone. It reports directly what the last two days inferred from
+  `/proc` sampling, which includes the run-queue question in test 1 above.
+- **simpleperf** needs one manifest line (`<profileable android:shell="true" />`) and then gives
+  hardware counters, which answers whether the 16 to 19 µs of a job is spent stalled on
+  instruction memory. That answer reorders the rest of the list.
+- Timer slack is already set on the SPU idle kernels and **not** on the PPU job threads,
+  the audio thread or the renderer's threads.
+- `sys_semaphore_wait` sleeps with no bounded spin first; on bionic `pthread_cond_wait` is
+  already a futex, so the cost is the sleep, not the primitive.

@@ -1330,18 +1330,48 @@ def cpu_flags_from_cpuinfo(text):
     return flags, sorted(set(need)), f"{arch}{extras}" + (f", scheduled like {tune}" if tune else "")
 
 
-def phone_cpu(tc, rep):
+def _phone_cpu_last(work, rep):
+    """With CELLNATIVE_TUNE_LAST=1 and no phone on USB: the processor of the phone the game was
+    last tuned for (phone_cpu.json in its work folder), so that a convert made while the phone
+    is away compiles for it and leaves every unchanged file compiled. The convert stops if there
+    is no such record: building "for any phone" then would compile everything again, twice (now,
+    and at the next convert with the phone)."""
+    if os.environ.get("CELLNATIVE_TUNE_LAST") != "1":
+        return None
+    try:
+        with open(os.path.join(work, "phone_cpu.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        got = (str(d["flags"]), [str(x) for x in d["need"]], str(d["what"]))
+        if not got[0].startswith("-march=") or not got[1]:
+            raise ValueError("incomplete")
+    except Exception as e:
+        raise CellNativeError("CELLNATIVE_TUNE_LAST=1, but no phone is connected by USB and this game has no "
+                              f"record of the phone it was last tuned for ({e}). Connect the phone.")
+    rep.log(f"Tuned as for the phone connected last ({d.get('model') or 'unknown model'}): {got[2]}. "
+            "No phone is connected by USB now (CELLNATIVE_TUNE_LAST).")
+    return got
+
+
+def phone_cpu(tc, rep, work=None):
     """cpu_flags_from_cpuinfo for the one phone connected by USB, or None (generic build)."""
     try:
         out = _adb(tc, ["devices"], check=False, timeout=15)
         devices = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("\tdevice") or l.strip().endswith(" device")]
         if len(devices) != 1:
+            last = _phone_cpu_last(work, rep) if work else None
+            if last:
+                return last
             rep.log("Tune for the connected phone: no phone (or more than one) is connected by USB; "
                     "building for any phone from 2018 on instead.")
             return None
         got = cpu_flags_from_cpuinfo(_adb(tc, ["shell", "cat", "/proc/cpuinfo"], check=False, timeout=15))
         model = _adb(tc, ["shell", "getprop", "ro.product.model"], check=False, timeout=15).strip()
+    except CellNativeError:
+        raise
     except Exception as e:
+        last = _phone_cpu_last(work, rep) if work else None
+        if last:
+            return last
         rep.log(f"Tune for the connected phone: could not read the phone's processor ({e}); building for any phone.")
         return None
     if not got:
@@ -1349,6 +1379,12 @@ def phone_cpu(tc, rep):
         return None
     rep.log(f"Tuned for the connected phone ({model or 'unknown model'}): {got[2]}. "
             "This pack will only start on phones with the same processor features or newer.")
+    if work:                # for a convert while the phone is away (CELLNATIVE_TUNE_LAST)
+        try:
+            with open(os.path.join(work, "phone_cpu.json"), "w", encoding="utf-8") as f:
+                json.dump({"flags": got[0], "need": got[1], "what": got[2], "model": model}, f, indent=2)
+        except OSError:
+            pass
     return got
 
 
@@ -1441,6 +1477,11 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False,
             if spu_inputs else ["-DPORT_ENABLE_SPU=OFF", "-DPORT_SPU_INPUTS="])
     # Always passed (empty when there are none) so a cached value from an earlier build goes.
     cfg += ["-DCELLNATIVE_SPU_MODULES=" + (fwd(spu_modules) if spu_modules and spu_inputs else "")]
+    # The title's own SPU images (for SSX the job kernel, whose table scan is the busiest code
+    # in the process) as one C function per SPU function, with the branches inside it as
+    # gotos, the way the job programs are already built (spu_raw_modules.py). An experiment
+    # until a run on a phone has shown it: set CELLNATIVE_SPU_MERGE=1 in the environment.
+    cfg += ["-DPS3RECOMP_SPU_MERGE_CHUNKS=" + ("ON" if os.environ.get("CELLNATIVE_SPU_MERGE") == "1" else "OFF")]
     # Keep the build folder (and every compiled file in it) unless it moved or the tools moved:
     # Ninja itself recompiles only what a changed setting or file affects, so a second Convert,
     # or one after a CellNative update, carries on instead of starting over.
@@ -1746,7 +1787,12 @@ def install_phone_app(rep):
 
 
 def _remote_size(tc, path):
-    out = _adb(tc, ["shell", "stat", "-c", "%s", path], check=False).strip()
+    # adb joins the words and hands them to the phone's shell, so the path is quoted for
+    # it: "SSX (USA) (En,Fr,Es).iso" unquoted is a syntax error there, the size came back
+    # unknown, and the whole game was copied again on every send (4.4 GB, two minutes,
+    # and the phone at its "severe" heat level before the game had started).
+    quoted = "'" + path.replace("'", "'\\''") + "'"
+    out = _adb(tc, ["shell", "stat", "-c", "%s", quoted], check=False).strip()
     return int(out) if out.isdigit() else -1
 
 
@@ -1825,7 +1871,7 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
     rep.progress(0.01, "finding functions")
     hot = hot_functions(tc, tid, work, rep)
     pgo = pgo_profile(tc, tid, work, rep, generate=pgo_generate)
-    cpu = phone_cpu(tc, rep) if tune_phone else None
+    cpu = phone_cpu(tc, rep, work) if tune_phone else None
     recomp, lstats = lift(tc, info["elf"], work, log, rep, hot=hot)
     stats.update(lstats)
     stats["lift_s"] = round(time.time() - t_start)

@@ -1142,6 +1142,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     told from one run's spread; this run is for the first three points and for "nothing broke".
   - What would show it wrong: a `[crash]`, the game hanging, the sound stopping for good, or jobs not
     starting (a scan that picks the wrong job, or none).
+- Pack H's run (7 December 20:18, `runs6-12-07-run52`; plain settings, cool start, 2:13, no
+  fault; the player stopped early to suggest a run without sound):
+  - The faster scan ran everywhere: every 10 s 340,000 to 2,100,000 scans the faster way, 1,024
+    entries each, 2.0 to 2.1 entries run as lifted, 0 left to the lifted loop. No hang, the sound
+    went on (26 to 39 blocks a second at 2:10 at level 4, as before).
+  - `spu_func_0003F8C8` (the scan is inlined into it, so it carries the faster scan too) 6.0% of all
+    samples against 8.0% in run51: less than predicted (under 3%). The reason is in the counts: the
+    kernels scan 150,000 to 210,000 times a second in the logos, about ten scans for every job start,
+    so even at 1.5 us a scan that is a quarter of a core. The next cut is fewer scans, not cheaper ones.
+  - Heat and CPU within the spread (level 4 at 0:50, skin peak 49.2 C, CPU 332%); the run was too
+    short for the tutorial's comparison.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

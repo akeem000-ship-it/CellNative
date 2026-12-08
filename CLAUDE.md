@@ -1153,6 +1153,19 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     so even at 1.5 us a scan that is a quarter of a core. The next cut is fewer scans, not cheaper ones.
   - Heat and CPU within the spread (level 4 at 0:50, skin peak 49.2 C, CPU 332%); the run was too
     short for the tutorial's comparison.
+- The run without sound, written before it (7 December evening, the user's idea): pack H, the plain
+  settings plus `PS3_NO_AUDIO=1` (`cellAudioInit` answers "not initialised", so the game should take
+  its silent path). Cool start, straight to the tutorial. Compared with run45/run46 and run52.
+  - The question: how much of the CPU and heat is the sound chain?
+  - First, whether SSX runs at all without audio: `[cellAudio] PS3_NO_AUDIO` in the log, then the
+    logos, menus and tutorial as before. A stall at the start would end the test.
+  - If the sound chain is most of the SPU work (my expectation): the job kernels' scans and job starts
+    fall to a tenth or less (the logos had 18,000 to 19,000 sound jobs a second against 200 others),
+    the SPU threads under half of their 150 to 200% of a core, CPU mean under 250% (run46 362%,
+    run52 332%), level 4 much later or not at all, the skin peak under 46 C.
+  - The picture: the tutorial at 30 fps as with the core split (it already was), and the 3D scenes'
+    GPU time unchanged: the sound does not touch the GPU.
+  - What would say the sound is not the main load: CPU within 15% of run46's and level 4 as early.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

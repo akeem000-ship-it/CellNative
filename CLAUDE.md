@@ -1166,6 +1166,14 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - The picture: the tutorial at 30 fps as with the core split (it already was), and the 3D scenes'
     GPU time unchanged: the sound does not touch the GPU.
   - What would say the sound is not the main load: CPU within 15% of run46's and level 4 as early.
+- The run without sound (7 December 20:27, `runs6-12-07-run53`): SSX does not take a silent path.
+  It ignores the failed `cellAudioInit`, goes on to set its notify queue and start port 0, and then
+  waits for audio events that never come: a black screen at 30 fps (the renderer presenting an empty
+  frame, 2.6 ms of GPU), the SPU kernels asleep 94% of the time. So the sound cannot be switched off
+  from outside without the game waiting for it; the question (how much of the load is the sound
+  chain) needs another way, for example the job timeline's share of sound jobs, which is already
+  known (about 19,000 of 19,200 job starts a second in the logos). The settings went back to the
+  plain ones.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

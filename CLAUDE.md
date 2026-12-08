@@ -1245,6 +1245,23 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - Heat and sound: as run46; nothing here changes the work done.
   - What would show it wrong: pairs still in the timeline, or pictures held unevenly although the
     flips are even (then the uneven part is between the walker and the screen).
+- The flip pacer's run, read live while it plays (7 December 21:15 on, run55, pack I; the settings
+  as written before it plus `PS3RECOMP_RSX_SCALE=75`, which the user asked for before the start; the
+  full write-up follows when the run is pulled):
+  - The pacer works: 299 to 301 flips every 10 s, 262 to 298 of them held to their slot (12 ms on
+    average early, 8 ms once hot), 3 to 37 after it. On the screen 93 to 100% of pictures held exactly
+    8 refreshes in the 5 s reports (run46 76%, run54 53%). The 75% scale was in force (960x540).
+  - The player: "seems smoother at first", then "slowing down" as slow motion and jerkiness, then
+    "barely holding the character together".
+  - At that point: heat level 3 from about 1:40 to 10:00 and on (never 4), skin 45.2 C, chip 48 C, cores
+    0-5 held to 28% and 6-7 to 21%, CPU about 400% of a core, sound 29 to 62 blocks a second. The flips
+    stayed at 30, so the slow motion is the game's own simulation not keeping up at that clock.
+  - What the log shows of it: `FGGameSim` (tid 20) polls the job wait at 0x829E7C (`func_00829D94`,
+    which calls `func_0082AF88` and leaves its loop when that returns non-zero) 12,000 times a second;
+    `job_skinpack` (the character's skinning) runs on the same six kernels as the sound's ~19,000 jobs
+    a second. A guess, not yet read: if that wait can give up before the job is done, the character is
+    drawn half skinned. Whether the pacer added to it (it puts the render thread to sleep after each
+    flip) is the other question for the run's timeline.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

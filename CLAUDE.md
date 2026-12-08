@@ -1128,6 +1128,20 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     job thread running to the next job's start). Not whole sound by itself.
   - Pack H (pack G + this) was converted with the phone on USB; the convert lifts the kernel and
     the job programs again (the lifter changed).
+- Pack H's run, written before it (7 December evening): pack H, the plain settings on the phone (news,
+  the core split by default, the timeline's second window at 150 s), cool start, straight to the
+  tutorial. Compared with run46 (the same settings on pack E plus core lines) and the pack G default run.
+  - In the log: `[spu-jm-scan] ... runs the faster way` once, and every 10 s thousands of scans the
+    faster way (1,024 entries each, a handful run as lifted) with few or none left to the lifted loop.
+    Many left would mean the kernel scans with interrupts on, and the change does little.
+  - The profile (pulled before and after): `spu_func_0003F8C8` under 3% of all samples (8.0% in
+    run51), and no new item of 1% or more from the change.
+  - The timeline's logos window: the step from a job thread running to the next job's start a few us
+    shorter than run45's 28 us median (the scan is about 3 us cheaper at full clock).
+  - CPU, heat, sound and picture: as run46 within its spread. A gain of about 5% of the CPU cannot be
+    told from one run's spread; this run is for the first three points and for "nothing broke".
+  - What would show it wrong: a `[crash]`, the game hanging, the sound stopping for good, or jobs not
+    starting (a scan that picks the wrong job, or none).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

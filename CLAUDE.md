@@ -1174,6 +1174,31 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   chain) needs another way, for example the job timeline's share of sound jobs, which is already
   known (about 19,000 of 19,200 job starts a second in the logos). The settings went back to the
   plain ones.
+- Why the game stutters at a steady 30 fps (7 December evening, at the desk, from run45/run46/run52's
+  logs and run46's timeline window at 150 s in the tutorial; no new run):
+  - The averages hide it: in most seconds one frame takes 50 to 70 ms (run46: 185 of 279 seconds had a
+    frame over 50 ms, run45 92 of 233, run52 71 of 132; `[RSX FPS]` max_ms), and the frames after it
+    are short to catch up, so the second still counts 30. On the screen 13% of pictures were held 9
+    refreshes or more and 10% 6 or fewer (run46, `[RSX shown]`).
+  - Not the GPU: a frame over 50 ms came in 76% of the seconds with under 20 ms of GPU time a frame,
+    and in 58% of those with 20 to 25 ms.
+  - The game's frames come in pairs. Flip requests in the window, in ms apart: 24 43 24 83 20 81 18 67
+    15 72 25 79 ... After every second flip the render thread (`FGGameRender`) waits 47 to 64 ms in
+    `func_00736E08` at 0x736ECC: a loop that reads a counter in memory ([[obj+0x1398]]) and sleeps
+    250 us (syscall 0x8D) until it reaches the value it needs. The counter is written by the RSX as it
+    walks the game's command stream (a label), so it is the game keeping at most two frames ahead of
+    the GPU.
+  - During those waits the RSX walks nothing: no drain pass from 236 to 294 ms and from 147 to 180 ms
+    of the window. The walker is in the present: it waits for the GPU (`vk_present_complete_locked`,
+    13 to 15 ms a frame in `[RSX wait]`) and then sleeps in the frame cap (`vk_fps_cap_wait`, on the
+    walker's own thread) until the next 30 fps slot. With two flips queued it presents them one slot
+    each and walks nothing in between, so the game is held two slots and then released for two frames
+    at once. Shown at an even pace, frames made 20 and 80 ms apart move the world unevenly: judder at
+    30 fps.
+  - Already in the runtime and never run on the phone: `PS3RECOMP_RSX_PRESENT_THREAD=1`
+    (`libs/video/rsx_present_thread.h`). The walker only stages a copy of the flipped picture and
+    goes on; a thread of its own acquires, presents and does the cap's sleep. With all staging slots
+    full it drops the oldest unshown frame (counted), never waits.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

@@ -92,7 +92,23 @@ jobs:
           set -eu
           cd hostvk
           ./test_vulkan_backend_smoke smoke.out
-          ./test_vulkan_direct_present direct.out
+
+          # test_vulkan_direct_present takes LABEL and OUT and does one present mode a
+          # process, by its own header: run it once a mode and compare the frames. The
+          # read-back present is the reference; the direct path and the present thread
+          # must leave the same bytes. The present thread is the path the Vulkan work of
+          # 7 December added, so this is the check that matters most here.
+          ./test_vulkan_direct_present readback present-readback.out
+          PS3RECOMP_VK_DIRECT_PRESENT=1 \
+            ./test_vulkan_direct_present direct present-direct.out
+          PS3RECOMP_RSX_PRESENT_THREAD=1 \
+            ./test_vulkan_direct_present thread present-thread.out
+          for f in present-direct present-thread; do
+            cmp present-readback.out "$f.out" \
+              || { echo "present mode differs from the read-back present: $f"; exit 1; }
+          done
+          echo "all three present modes produced the same frame"
+
           for batch in 0 1; do
             for async in 0 1; do
               VK_DRAW_BATCH=$batch VK_ASYNC_PRESENT=$async \

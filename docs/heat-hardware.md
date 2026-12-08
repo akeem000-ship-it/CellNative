@@ -397,3 +397,112 @@ Tile-based rendering and bandwidth:
 - Vulkanised 2026 — GMEM round trips, VK_QCOM_tile_memory_heap, Adreno falling back to immediate mode on complex bins: https://vulkan.org/user/pages/09.events/vulkanised-2026/1415-Lucas-Silva-DevshGraphicsProgramming.pptx.pdf
 - Android Developers, efficient render passes on tile-based hardware: https://medium.com/androiddevelopers/efficient-render-passes-on-tile-based-rendering-hardware-621070158e40
 - Vulkan Samples, render pass attachment best practices: https://gpuopen-librariesandsdks.github.io/Vulkan-Samples/samples/performance/render_passes/
+
+---
+
+## Added 8 December, 14:30: an answer to the load/store audit
+
+`CLAUDE.md` on `heat-and-sound-work` (commit 8f0a4a2, 13:26) read this note against the
+renderer and run46 and came back with a result that is half a confirmation and half a
+correction. Taking the correction first, because it stands:
+
+> It is not where the GPU time goes: the two heavy passes take 14 to 19 ms each for 4 to 12
+> draws into 1120x584, while loading and storing that colour and depth (about 5 MB) is roughly
+> 0.1 ms of memory traffic. The scale at 75% (56% of the pixels) took the GPU time from 42 to
+> 46 ms to 25 to 30: the cost follows the pixels.
+
+That is right and it settles the attachment-hygiene question: every pass loading and storing
+every attachment is wrong, but fixing it buys about 0.1 ms, not the 17% from the Samsung and
+Khronos measurement quoted above. **Take that figure as not applying here.** It came from a
+scene with many passes; two heavy passes a frame is a different shape of problem.
+
+The audit then named two candidates it could not separate without a GPU profile: the driver
+rendering those passes straight to memory instead of in tile memory, and the pixel programs
+of pipes 5, 13 and 79 being expensive per pixel at fp32. Both scale with pixel count, which
+is why the 75% scale run cannot tell them apart.
+
+### The first candidate has evidence, and it is the draw count
+
+Adreno chooses per pass. Mesa's own description of the hardware: Adreno is mostly a tile-mode
+renderer, with the option to bypass tiling ("gmem") and render directly to system memory
+("sysmem"). Qualcomm calls the chooser FlexRender, and its mobile best-practices page says the
+heuristics are not exposed to developers but names the scenarios that generally trigger direct
+mode. Two of them, quoted:
+
+> - High ratio of texture samples in vertex shaders to vertices
+> - Small number of vertices and/or draw calls
+
+**The heavy passes are 4 to 12 draws.** That is a small number of draw calls by any reading,
+and it is the audit's own figure. So the likeliest explanation for "the cost follows the
+pixels" is not that the pixel programs are expensive — it is that those passes are being
+rendered in direct mode, where there is no tile memory in front of the attachments and every
+depth test, blend and colour write is a system-memory access at full resolution.
+
+If that is what is happening, three things follow that are worth more than the attachment
+cleanup:
+
+1. The direction of the fix is the opposite of the intuition. The problem would be too *few*
+   draws in the pass, not too many. Anything that puts more work into one pass — more
+   aggressive `VK_PASS_MERGE`, subpasses instead of separate passes — pushes FlexRender
+   toward GMEM rather than away from it.
+2. The attachment load and store ops stop being a rounding error, because in direct mode they
+   are not the only traffic: the whole pass is traffic.
+3. It explains why the GPU limit falling to 222 MHz hurts so much more than a clock cut should
+   (`docs/heat.md`: passes taking about 80 ms against half that in the run before). A pass
+   bound by memory accesses at a throttled clock loses twice.
+
+Note the list above is partial. Qualcomm's page is rendered by JavaScript and could not be
+read in full from here, so there may be further triggers; the two quoted came through a search
+result for that page. Worth reading in a browser before acting on it.
+
+### A test that separates the two without a profiler
+
+The audit is right that Snapdragon Profiler or the driver's counters would settle it. There is
+also a desk test that needs neither, and it works because the two candidates differ in what
+they are sensitive to:
+
+**Replace the pixel program of the heavy pass with a trivial one — write a constant colour —
+leaving the draw count, the geometry, the pixel count, the overdraw and the attachments
+exactly as they are.**
+
+- If the GPU time barely moves, the pixels are not being shaded expensively. The time is in
+  the attachment accesses, which means direct mode, which means candidate one.
+- If the time collapses, the pixel programs are the cost and candidate two is the answer; then
+  reduced precision and shader work are the lever, and the pass structure is a side issue.
+
+This project already compiles guest pixel programs, so forcing one to a constant is a change
+in the compiler path rather than new infrastructure, and it is a throwaway diagnostic build,
+not something to keep. The picture will be wrong, which is the point: it is a measurement, not
+a frame.
+
+A second, cheaper variant if the above is awkward: run the same scene with depth testing and
+blending disabled on those passes. Both are per-access work in direct mode and nearly free in
+tile memory, so the same logic applies, with the same caveat that the picture is wrong.
+
+### Two corrections to this note, found while checking the above
+
+- **The 18 MB figure above should not be read as the tile budget.** It comes from Qualcomm's
+  and the press's description of the Adreno 840's dedicated high-speed memory. Mesa's hardware
+  documentation describes Adreno's GMEM — the memory that actually holds attachments during
+  tiled rendering — as roughly 128 KB to 1 MB depending on the part, on the generations it
+  documents. Whether the 840's 18 MB is usable as GMEM, or is a cache behind it, is not
+  established here. It does not change whether tiling happens, only how many tiles a target
+  is split into, but the sentence calling it "the most important number in this section"
+  claimed more than is known.
+- Two further things Qualcomm's page says that bear on passes this project already has:
+  for depth-only rendering such as a depth prepass, use an empty fragment shader and disable
+  framebuffer writes to use Fast-Z; and invalidate framebuffer contents as early as possible
+  so the driver does not wastefully resolve GMEM to system memory. The renderer's depth-only
+  path and its `VK_IMAGE_LAYOUT_GENERAL` on every attachment are both worth a look against
+  those, independent of everything above.
+
+### What I would do with this
+
+The pixel-program test first, because it decides which of the two bodies of work is worth
+doing and it needs one diagnostic build and one run, with no profiler and no new tooling. If
+it points at direct mode, the pass structure work has a measured reason behind it and the
+attachment ops come along for free. If it points at the shaders, say so and this section was
+a wrong turn — the audit's second candidate was right and fp32 is the thing to attack.
+
+Either way the 17% figure quoted earlier in this note is withdrawn as inapplicable, on the
+audit's evidence.

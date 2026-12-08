@@ -4399,7 +4399,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..c22d386 100644
+index 623f285..81d2d07 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,6 +38,9 @@
@@ -4466,7 +4466,7 @@ index 623f285..c22d386 100644
                const uint8_t* m = vm_base + ea;
                fprintf(stderr, "[spu-spin] img=%d pc=0x%05X lr=0x%05X GETLLAR ea=0x%08X x4M; line:"
                                " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n",
-@@ -984,6 +983,1224 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +983,1256 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -4985,6 +4985,38 @@ index 623f285..c22d386 100644
 +        if (!k->n) { k->desc = desc; k->fn = fn; k->h0 = h0; k->n = 1; return; }
 +    }
 +    s_ho_kind_other++;
++}
++
++/* spu_jm_scan.h: the setting, and what the faster scan did, every 10 s. */
++int g_spu_jm_scan = -1;
++static _Atomic unsigned long s_jms_done, s_jms_left, s_jms_entries, s_jms_run;
++static _Atomic unsigned long long s_jms_said_ns;
++
++int spu_jm_scan_setting(void)
++{
++    const char* e = getenv("SPU_JM_SCAN");
++    g_spu_jm_scan = !(e && e[0] == '0');
++    fprintf(stderr, "[spu-jm-scan] the job kernel's table scan runs %s (SPU_JM_SCAN)\n",
++            g_spu_jm_scan ? "the faster way" : "lifted, as before");
++    return g_spu_jm_scan;
++}
++
++void spu_jm_scan_note(int done, unsigned entries, unsigned run)
++{
++    if (done) {
++        atomic_fetch_add(&s_jms_done, 1);
++        atomic_fetch_add(&s_jms_entries, entries);
++        atomic_fetch_add(&s_jms_run, run);
++    } else {
++        atomic_fetch_add(&s_jms_left, 1);
++    }
++    const unsigned long long now = spu_host_ns(), was = atomic_load(&s_jms_said_ns);
++    if (was == 0) { atomic_compare_exchange_strong(&s_jms_said_ns, &(unsigned long long){0}, now); return; }
++    if (now - was < 10000000000ull || !atomic_compare_exchange_strong(&s_jms_said_ns, &(unsigned long long){was}, now)) return;
++    const unsigned long d = atomic_exchange(&s_jms_done, 0), l = atomic_exchange(&s_jms_left, 0);
++    const unsigned long en = atomic_exchange(&s_jms_entries, 0), r = atomic_exchange(&s_jms_run, 0);
++    fprintf(stderr, "[spu-jm-scan] %.0f s: %lu scans the faster way (%.0f entries each, %.1f of them run as lifted), "
++            "%lu left to the lifted loop\n", (now - was) / 1e9, d, d ? (double)en / d : 0.0, d ? (double)r / d : 0.0, l);
 +}
 +
 +static void spu_handoff_say(void)
@@ -5691,7 +5723,7 @@ index 623f285..c22d386 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1018,9 +2235,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1018,9 +2267,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -5705,7 +5737,7 @@ index 623f285..c22d386 100644
          /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
           * DMA completes synchronously, so the instant the program arms tag
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
-@@ -1072,6 +2292,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1072,6 +2324,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
          { static int s_t = -1; if (s_t < 0) s_t = getenv("SPU_MBOXTRACE") ? 1 : 0;
            if (s_t) fprintf(stderr, "[spu-mbox] INTR grp=0x%X spu=0x%X val=0x%08X\n",
                             ctx->spu_group_id, ctx->spu_id, v); }
@@ -5713,7 +5745,7 @@ index 623f285..c22d386 100644
          if (g_spu_user_event_hook && g_spu_user_event_hook(ctx, v)) break;
          spu_channel_write(&ctx->ch_out_intr_mbox, v);
          if (g_spu_out_mbox_hook) g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, v);
-@@ -1757,17 +2978,25 @@ int spu_have_function(uint32_t addr)
+@@ -1757,17 +3010,25 @@ int spu_have_function(uint32_t addr)
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -5740,7 +5772,7 @@ index 623f285..c22d386 100644
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
-@@ -1808,20 +3037,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1808,20 +3069,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
   *    same address starts with id 0 and takes a fresh one.
   * A verified slot is not re-compared, as without the cache (verify once per
   * load); a store by SPU code into a verified span is not tracked, the same as
@@ -5767,7 +5799,7 @@ index 623f285..c22d386 100644
  static uint32_t s_dcache_next_id;
  static unsigned long long s_dcache_hits, s_dcache_misses, s_dcache_shadow_bad;
  static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
-@@ -1835,6 +3057,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
+@@ -1835,6 +3089,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
      }
      return m;
  }
@@ -5785,7 +5817,7 @@ index 623f285..c22d386 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3079,374 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3111,374 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -6161,7 +6193,7 @@ index 623f285..c22d386 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3456,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3488,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -6193,7 +6225,7 @@ index 623f285..c22d386 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3498,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3530,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -6228,7 +6260,7 @@ index 623f285..c22d386 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +3854,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +3886,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -6243,7 +6275,7 @@ index 623f285..c22d386 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +3890,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +3922,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -6252,7 +6284,7 @@ index 623f285..c22d386 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4182,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4214,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -6261,7 +6293,7 @@ index 623f285..c22d386 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4210,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4242,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -6270,7 +6302,7 @@ index 623f285..c22d386 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4342,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4374,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -6284,7 +6316,7 @@ index 623f285..c22d386 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4573,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4605,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -6293,7 +6325,7 @@ index 623f285..c22d386 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4610,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +4642,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -6323,7 +6355,7 @@ index 623f285..c22d386 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +4940,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +4972,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);
@@ -9042,10 +9074,55 @@ index dd9e4b3..797efad 100644
          if (g_spu_trampoline_fn == spu_indirect_branch && (c->pc & 0x3FFFF) == (ret & 0x3FFFF))
              { g_spu_trampoline_fn = 0; return; }
 diff --git a/tools/spu_lifter.py b/tools/spu_lifter.py
-index 1602cc7..8464eaf 100644
+index 1602cc7..be4be22 100644
 --- a/tools/spu_lifter.py
 +++ b/tools/spu_lifter.py
-@@ -634,6 +634,20 @@ class SPULifter:
+@@ -513,6 +513,15 @@ def compute_link_returns(insns, bounds) -> set:
+ # set as find_spu_functions.LV2_RESUMING_STOPS, which decides function extents).
+ LV2_RESUMING_STOPS = {0x100, 0x110, 0x111}
+ 
++# EA's SPU job kernel's job-table scan (SSX: LS 0x3F8F8..0x3F938), word for word. Where a function
++# holds this loop and the instruction after it, the lifter puts a call to spu_jm_scan_fast()
++# (runtime/spu/spu_jm_scan.h) at the loop's head: it runs the loop with the same result, faster,
++# and the lifted loop stays as it was for when it declines. The words include the branches'
++# relative offsets, so only this exact loop matches.
++_JM_SCAN_LOOP = (0x34000286, 0x3B814306, 0x781FC302, 0x21000582, 0x3F810309, 0x183DC482,
++                 0x20000402, 0x1823448B, 0x1823048A, 0x0802058B, 0x08228586, 0x58010302,
++                 0x80810302, 0x8060C282, 0x1C020285, 0x7801C282, 0x207FF802)
++
+ class SPULifter:
+     def __init__(self, trace: bool = False, prefix: str = ""):
+         self.functions: list[LiftedFunction] = []
+@@ -571,6 +580,18 @@ class SPULifter:
+         # for its interrupt handler (DMA-list stall-and-notify) never wakes. So
+         # each merged chunk entry hands back to the drain when one is pending.
+         merged_starts = {a for a in getattr(self, "func_starts", ()) if start < a < end}
++        # The job kernel's table scan (_JM_SCAN_LOOP): its head gets the faster run, and the
++        # instruction after the loop a label to go on from.
++        jm_scan: dict[int, int] = {}
++        if os.environ.get("CELLNATIVE_JM_SCAN", "1") != "0":
++            words = {i.addr: i.raw for i in insns if start <= i.addr < end}
++            n = len(_JM_SCAN_LOOP)
++            for head in words:
++                after = head + 4 * n
++                if after < end and after in words and all(
++                        words.get(head + 4 * k) == w for k, w in enumerate(_JM_SCAN_LOOP)):
++                    jm_scan[head] = after
++                    internal.add(after)
+         last_insn = None
+         for insn in insns:
+             if insn.addr < start or insn.addr >= end:
+@@ -582,6 +603,9 @@ class SPULifter:
+                     f"    if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) "
+                     f"{{ ctx->pc = {self._pc(insn.addr)}; g_spu_trampoline_fn = "
+                     f"{self.prefix}spu_func_{insn.addr:08X}; return; }}")
++            if insn.addr in jm_scan:
++                func.body_lines.append(
++                    f"    if (spu_jm_scan_fast(ctx)) goto loc_{jm_scan[insn.addr]:08X};")
+             c = self._translate(insn, func)
+             if c:
+                 if self.trace:
+@@ -634,6 +658,20 @@ class SPULifter:
              return f"((0x{a:X}u + (uint32_t)ctx->reloc_delta) & 0x3FFFFu)"
          return f"0x{a:X}"
  
@@ -9066,7 +9143,7 @@ index 1602cc7..8464eaf 100644
      @staticmethod
      def _branch_target(insn: SPUInstruction):
          """The literal target of a direct branch, or None if it has none.
-@@ -955,6 +969,15 @@ class SPULifter:
+@@ -955,6 +993,15 @@ class SPULifter:
          # ---- branches ----
          if mn in ("br", "bra"):
              tgt = self._branch_target(insn)
@@ -9082,7 +9159,7 @@ index 1602cc7..8464eaf 100644
              # SELF-LOOP TRAP: `br .` (target == this instruction) is an infinite
              # hang on real SPU -- a deliberate trap, no forward progress. Emitting
              # `goto loc_self` busy-spins the host thread forever; stop the SPU
-@@ -988,6 +1011,13 @@ class SPULifter:
+@@ -988,6 +1035,13 @@ class SPULifter:
              # Treat it as: set the link, then fall through to addr+4.
              if tgt == addr + 4:
                  return f"{link} {self._uncond_branch(addr + 4, func)}"
@@ -9096,7 +9173,7 @@ index 1602cc7..8464eaf 100644
              if tgt is not None:
                  self.call_targets.add(tgt)
                  # Nested host call bracketed by host_depth (so the callee's
-@@ -1002,7 +1032,7 @@ class SPULifter:
+@@ -1002,7 +1056,7 @@ class SPULifter:
                  return (f"{link} {{ int32_t _si = (int32_t)ctx->image_id; {rs}"
                          f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
                          f"ctx->host_depth++; {self.prefix}spu_func_{tgt:08X}(ctx); "
@@ -9105,7 +9182,7 @@ index 1602cc7..8464eaf 100644
                          f"{_DRAIN_RET_CLOSE}spu_img_restore(ctx, _si);{rr} }}")
              return f"{link} /* TODO spu: brsl unresolved target */;"
          if mn in _COND_BR:
-@@ -1070,7 +1100,7 @@ class SPULifter:
+@@ -1070,7 +1124,7 @@ class SPULifter:
                      f"int32_t _si = (int32_t)ctx->image_id; {rs}"
                      f"{_drain_ret_open(self._pc((addr + 4) & 0x3FFFC))}"
                      f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
@@ -11377,3 +11454,302 @@ index 0000000..cc8a2ef
 +#else
 +int mainCRTStartup(void) { return run_all(); }
 +#endif
+diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
+index 34c6c75..6113bac 100644
+--- a/runtime/spu/spu_helpers.h
++++ b/runtime/spu/spu_helpers.h
+@@ -2535,4 +2535,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
+ static inline u128 spu_fsmb(u128 a) { return spu_fsmb_ref(a); }
+ #endif
+ 
++/* The job kernel's table scan, run faster with the same result (lifted code calls it). */
++#include "spu_jm_scan.h"
++
+ #endif /* SPU_HELPERS_H */
+diff --git a/runtime/spu/spu_jm_scan.h b/runtime/spu/spu_jm_scan.h
+new file mode 100644
+index 0000000..aa0d62c
+--- /dev/null
++++ b/runtime/spu/spu_jm_scan.h
+@@ -0,0 +1,119 @@
++/* spu_jm_scan.h -- a faster run of the job kernel's job-table scan, with the same result.
++ *
++ * EA's SPU job kernel (SSX, BLUS30849; LS 0x3F8F8..0x3F938) looks for the next job by walking its
++ * job table in local store, 8 bytes an entry, 1,024 entries:
++ *
++ *   loop: lqd $6,0($5); rotqby $6,$6,$5          the entry (word 0, word 1)
++ *         ceq $2,$6,$127; brnz $2,next           word 0 is the "free" mark: skip
++ *         rotqbyi $9,$6,4; and $2,$9,$119; brz $2,next     word 1 shares no bit with this SPU's mask
++ *         and $11,$9,$13; and $10,$9,$12; sf $11,$11,$8; or $6,$11,$10
++ *         clgt $2,$6,$4; selb $4,$6,$4,$2; selb $3,$5,$3,$2      keep the smallest key and its entry
++ *   next: ai $5,$5,8; ceq $2,$5,$7; brz $2,loop
++ *
++ * It was the biggest single item of the whole game's CPU profile (8% of all samples in run51): the
++ * lifted loop does two 128-bit LS reads with a rotate, ten four-lane operations and two interrupt
++ * checks per entry, and nearly every entry is skipped at the first or second test.
++ *
++ * What this does instead: the two tests alone, in plain C on the local store's bytes, for every
++ * entry; then the loop's own body, with the lifted code's own helpers, only for the entries that
++ * pass both tests, the last entry that passed the first, and the last entry. The registers end
++ * exactly as the lifted loop leaves them, in all four lanes:
++ *   - $4 and $3 change only in an entry that passes both tests, and those are all run, in order;
++ *   - $6 is written by every entry, so its last value is the last entry's;
++ *   - $9 is written by every entry that passes the first test, $10 and $11 by every entry that
++ *     passes both: the last of each is run;
++ *   - $5 and $2 are set from the loop's count at the end, as its last "next" leaves them.
++ * Used only when interrupts are off (the lifted loop checks for one at every entry), when no LS
++ * read diagnostics are armed, and when the loop's length is a whole number of entries that fits in
++ * local store; otherwise the lifted loop runs as before. SPU_JM_SCAN=0 turns it off.
++ *
++ * Returns 1 when the loop has been run to its end (go on after "brz $2,loop"), 0 to run the
++ * lifted loop. */
++#ifndef SPU_JM_SCAN_H
++#define SPU_JM_SCAN_H
++
++#include "spu_context.h"
++#include <string.h>
++
++extern int g_spu_jm_scan;                                    /* -1 not read yet, 0 off, 1 on */
++int spu_jm_scan_setting(void);                               /* reads SPU_JM_SCAN once */
++void spu_jm_scan_note(int done, unsigned entries, unsigned run);
++
++/* The word at LS byte address a as the loop's lqd + rotqby leaves it in a lane: the quadword
++ * holding a, rotated left by a's low four bits, then word k (wrapping inside the quadword). */
++static inline uint32_t spu_jm_scan_word(const spu_context* ctx, uint32_t a, unsigned k)
++{
++    const uint32_t q = a & SPU_LS_MASK & ~0xFu;
++    const unsigned sh = a & 0xFu;
++    const uint8_t* p = &ctx->ls[q];
++    if (!(a & 7u)) {                         /* an entry on an 8-byte boundary: no wrap */
++        uint32_t w;
++        memcpy(&w, p + sh + 4u * k, 4);
++        return __builtin_bswap32(w);
++    }
++    uint32_t w = 0;
++    for (unsigned b = 0; b < 4; b++) w = (w << 8) | p[(sh + 4u * k + b) & 0xFu];
++    return w;
++}
++
++/* The loop's body for one entry, as the lifted code runs it (0x3F8F8..0x3F92C). */
++static inline void spu_jm_scan_body(spu_context* ctx)
++{
++    ctx->gpr[6] = spu_ls_read128(ctx, ctx->gpr[5]._u32[0] + 0x0);
++    ctx->gpr[6] = spu_rotqby(ctx->gpr[6], ctx->gpr[5]);
++    ctx->gpr[2] = spu_ceq(ctx->gpr[6], ctx->gpr[127]);
++    if (ctx->gpr[2]._u32[0] != 0) return;
++    ctx->gpr[9] = spu_rotqbyi(ctx->gpr[6], 4);
++    ctx->gpr[2] = spu_and(ctx->gpr[9], ctx->gpr[119]);
++    if (ctx->gpr[2]._u32[0] == 0) return;
++    ctx->gpr[11] = spu_and(ctx->gpr[9], ctx->gpr[13]);
++    ctx->gpr[10] = spu_and(ctx->gpr[9], ctx->gpr[12]);
++    ctx->gpr[11] = spu_sf(ctx->gpr[11], ctx->gpr[8]);
++    ctx->gpr[6] = spu_or(ctx->gpr[11], ctx->gpr[10]);
++    ctx->gpr[2] = spu_clgt(ctx->gpr[6], ctx->gpr[4]);
++    ctx->gpr[4] = spu_selb(ctx->gpr[6], ctx->gpr[4], ctx->gpr[2]);
++    ctx->gpr[3] = spu_selb(ctx->gpr[5], ctx->gpr[3], ctx->gpr[2]);
++}
++
++static inline int spu_jm_scan_fast(spu_context* ctx)
++{
++    if (__builtin_expect(g_spu_jm_scan < 0, 0)) spu_jm_scan_setting();
++    if (!g_spu_jm_scan || ctx->int_enable || g_spu_ls_rdiag) return 0;
++    const u128 r5_0 = ctx->gpr[5];
++    const uint32_t a0 = r5_0._u32[0], span = ctx->gpr[7]._u32[0] - a0;
++    if (span == 0 || (span & 7u) || span > SPU_LS_SIZE) { spu_jm_scan_note(0, 0, 0); return 0; }
++    const unsigned n = span / 8u;
++    const uint32_t free_mark = ctx->gpr[127]._u32[0], mask = ctx->gpr[119]._u32[0];
++    unsigned run = 0;
++    int last_first = -1;                     /* the last entry that passed the first test */
++    for (unsigned i = 0; i < n; i++) {
++        const uint32_t a = a0 + 8u * i;
++        if (spu_jm_scan_word(ctx, a, 0) == free_mark) continue;
++        if (!(spu_jm_scan_word(ctx, a, 1) & mask)) { last_first = (int)i; continue; }
++        last_first = (int)i;
++        if (i == n - 1) break;               /* the last entry is run below */
++        ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * i));
++        spu_jm_scan_body(ctx);
++        run++;
++    }
++    if (last_first >= 0 && (unsigned)last_first != n - 1) {
++        /* $9 from it; run it only if it was not a candidate already run (a candidate's run left
++         * $9 as it is now). A non-candidate run touches $6 and $2 only besides $9, and both are
++         * set again by the last entry below. */
++        const uint32_t a = a0 + 8u * (unsigned)last_first;
++        if (!(spu_jm_scan_word(ctx, a, 1) & mask)) {
++            ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * (unsigned)last_first));
++            spu_jm_scan_body(ctx);
++            run++;
++        }
++    }
++    ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * (n - 1)));
++    spu_jm_scan_body(ctx);                   /* the last entry: $6 (and $2, $9.. if it gets that far) */
++    run++;
++    ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * n));      /* ai $5,$5,8 of the last pass */
++    ctx->gpr[2] = spu_ceq(ctx->gpr[5], ctx->gpr[7]);       /* ceq $2,$5,$7 */
++    spu_jm_scan_note(1, n, run);
++    return 1;
++}
++
++#endif /* SPU_JM_SCAN_H */
+diff --git a/runtime/spu/tests/test_spu_jm_scan.c b/runtime/spu/tests/test_spu_jm_scan.c
+new file mode 100644
+index 0000000..52f21b0
+--- /dev/null
++++ b/runtime/spu/tests/test_spu_jm_scan.c
+@@ -0,0 +1,156 @@
++/* test_spu_jm_scan.c -- spu_jm_scan_fast() against the lifted loop it stands in for.
++ *
++ * For many random job tables (free entries, entries for other SPUs, candidates with equal and
++ * different keys, tables of 1 to 1,100 entries, starts on any 4-byte boundary, the last entry of
++ * each kind) it runs the loop as the lifter emits it (0x3F8F8..0x3F938 of SSX's job kernel) and
++ * the fast run from the same registers, and compares all 128 registers, all four lanes, and the
++ * local store. It also checks that the fast run declines where it must (interrupts on, a length
++ * that is not whole entries).
++ *
++ * Built with the NDK's clang for the phone (the runtime's NEON helpers are what the game uses) and
++ * run there over adb, from this folder:
++ *   clang --target=aarch64-none-linux-android31 --sysroot=<ndk sysroot> -O2 -march=armv8.5-a
++ *         -I.. -I../../../include -o test_spu_jm_scan test_spu_jm_scan.c
++ *   adb push test_spu_jm_scan /data/local/tmp/ && adb shell /data/local/tmp/test_spu_jm_scan
++ * It prints one line and exits 0 when every case matches. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "spu_helpers.h"
++
++int g_spu_jm_scan = 1;
++int g_spu_ls_watch_n = 0;                               /* the LS watch, never armed here */
++void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc, uint32_t lr)
++{ (void)lsa; (void)is_write; (void)p; (void)pc; (void)lr; }
++static unsigned long s_done, s_left;
++int spu_jm_scan_setting(void) { return g_spu_jm_scan; }
++void spu_jm_scan_note(int done, unsigned entries, unsigned run)
++{
++    (void)entries; (void)run;
++    if (done) s_done++; else s_left++;
++}
++
++/* The lifted loop, as spu_recomp.c has it (with the interrupt checks, which do nothing while
++ * int_enable is 0). */
++static void lifted_loop(spu_context* ctx)
++{
++loc_0003F8F8:
++    ctx->gpr[6] = spu_ls_read128(ctx, ctx->gpr[5]._u32[0] + 0x0);
++    ctx->gpr[6] = spu_rotqby(ctx->gpr[6], ctx->gpr[5]);
++    ctx->gpr[2] = spu_ceq(ctx->gpr[6], ctx->gpr[127]);
++    if (ctx->gpr[2]._u32[0] != 0) goto loc_0003F930;
++    ctx->gpr[9] = spu_rotqbyi(ctx->gpr[6], 4);
++    ctx->gpr[2] = spu_and(ctx->gpr[9], ctx->gpr[119]);
++    if (ctx->gpr[2]._u32[0] == 0) goto loc_0003F930;
++    ctx->gpr[11] = spu_and(ctx->gpr[9], ctx->gpr[13]);
++    ctx->gpr[10] = spu_and(ctx->gpr[9], ctx->gpr[12]);
++    ctx->gpr[11] = spu_sf(ctx->gpr[11], ctx->gpr[8]);
++    ctx->gpr[6] = spu_or(ctx->gpr[11], ctx->gpr[10]);
++    ctx->gpr[2] = spu_clgt(ctx->gpr[6], ctx->gpr[4]);
++    ctx->gpr[4] = spu_selb(ctx->gpr[6], ctx->gpr[4], ctx->gpr[2]);
++    ctx->gpr[3] = spu_selb(ctx->gpr[5], ctx->gpr[3], ctx->gpr[2]);
++loc_0003F930:
++    ctx->gpr[5] = spu_ai(ctx->gpr[5], 8);
++    ctx->gpr[2] = spu_ceq(ctx->gpr[5], ctx->gpr[7]);
++    if (ctx->gpr[2]._u32[0] == 0) goto loc_0003F8F8;
++}
++
++static uint64_t s_rng = 0x9E3779B97F4A7C15ull;
++static uint32_t rnd(void)
++{
++    s_rng ^= s_rng << 13; s_rng ^= s_rng >> 7; s_rng ^= s_rng << 17;
++    return (uint32_t)(s_rng >> 16);
++}
++static void put32(uint8_t* ls, uint32_t a, uint32_t v)
++{
++    a &= SPU_LS_MASK;
++    ls[a] = (uint8_t)(v >> 24); ls[a + 1] = (uint8_t)(v >> 16);
++    ls[a + 2] = (uint8_t)(v >> 8); ls[a + 3] = (uint8_t)v;
++}
++
++/* The setup before the loop (0x3F8CC..0x3F8F4), with random values where the kernel's come from
++ * elsewhere; lanes 1-3 of every register random too, so the lanes are checked. */
++static void setup(spu_context* c, uint32_t base, unsigned n, uint32_t free_mark, uint32_t mask)
++{
++    for (int r = 0; r < 128; r++)
++        for (int l = 0; l < 4; l++) c->gpr[r]._u32[l] = rnd();
++    c->gpr[5] = spu_splat_u32(base);
++    c->gpr[5]._u32[1] = rnd();                       /* lanes the loop carries along */
++    c->gpr[127] = spu_splat_u32(free_mark);
++    c->gpr[127]._u32[2] = rnd();
++    c->gpr[119] = spu_splat_u32(mask);
++    c->gpr[119]._u32[3] = rnd();
++    c->gpr[12] = spu_fsmbi(0x4000);
++    c->gpr[13] = spu_fsmbi(0x3000);
++    c->gpr[8] = spu_a(spu_and(spu_splat_u32(rnd()), c->gpr[13]), spu_ila(0x3FFF));
++    c->gpr[4] = spu_il(-1);
++    c->gpr[3] = spu_il(0);
++    c->gpr[7] = spu_a(c->gpr[5], spu_splat_u32(8u * n));
++    c->int_enable = 0;
++}
++
++int main(void)
++{
++    static spu_context a, b;
++    uint8_t* ls_a = malloc(SPU_LS_SIZE);
++    uint8_t* ls_b = malloc(SPU_LS_SIZE);
++    if (!ls_a || !ls_b) return 2;
++    g_spu_ls_rdiag = 0;
++    a.ls = ls_a; b.ls = ls_b;
++    unsigned cases = 0, fails = 0, candidates = 0;
++    for (int t = 0; t < 20000; t++) {
++        const unsigned n = (t % 7 == 0) ? 1024u : 1u + rnd() % 1100u;
++        const uint32_t base = (0x30000u + 4u * (rnd() % 0x800u)) & ~3u;
++        const uint32_t free_mark = (t & 1) ? 0xFFFFFFFFu : rnd();
++        const uint32_t mask = (t % 5 == 0) ? 0xFFFFFFFFu : (1u << (rnd() % 8)) | (rnd() & 0x0F000000u);
++        for (uint32_t i = 0; i < SPU_LS_SIZE; i += 4) put32(ls_a, i, rnd());
++        const unsigned busy = rnd() % 100;            /* % of entries that are not free */
++        for (unsigned i = 0; i < n; i++) {
++            const uint32_t e = base + 8u * i;
++            const unsigned kind = rnd() % 100;
++            if (kind >= busy && !(t % 11 == 0 && i == n - 1)) { put32(ls_a, e, free_mark); continue; }
++            put32(ls_a, e, rnd() | 1u);
++            if (free_mark == (rnd() | 1u)) put32(ls_a, e, free_mark ^ 2u);
++            uint32_t w1 = rnd();
++            if (rnd() % 3) w1 &= ~mask;                /* for another SPU */
++            if (rnd() % 4 == 0) w1 = (w1 & ~0x3000u) | 0x1000u;   /* equal keys */
++            put32(ls_a, e + 4, w1);
++        }
++        if (t % 13 == 0) {                            /* the last entry for this SPU */
++            put32(ls_a, base + 8u * (n - 1), 7u);
++            put32(ls_a, base + 8u * (n - 1) + 4, mask | 0x2000u);
++        }
++        memcpy(ls_b, ls_a, SPU_LS_SIZE);
++        const uint64_t seed = s_rng;
++        setup(&a, base, n, free_mark, mask);
++        s_rng = seed;
++        setup(&b, base, n, free_mark, mask);
++        lifted_loop(&a);
++        if (!spu_jm_scan_fast(&b)) { fails++; printf("case %d: the fast run declined\n", t); continue; }
++        cases++;
++        if (a.gpr[3]._u32[0]) candidates++;
++        for (int r = 0; r < 128; r++)
++            if (memcmp(&a.gpr[r], &b.gpr[r], sizeof a.gpr[r])) {
++                if (fails++ < 10)
++                    printf("case %d (n %u, base 0x%X): $%d %08X %08X %08X %08X against %08X %08X %08X %08X\n",
++                           t, n, base, r, a.gpr[r]._u32[0], a.gpr[r]._u32[1], a.gpr[r]._u32[2],
++                           a.gpr[r]._u32[3], b.gpr[r]._u32[0], b.gpr[r]._u32[1], b.gpr[r]._u32[2],
++                           b.gpr[r]._u32[3]);
++                break;
++            }
++        if (memcmp(ls_a, ls_b, SPU_LS_SIZE)) { fails++; printf("case %d: local store differs\n", t); }
++    }
++    /* Where it has to decline. */
++    setup(&b, 0x30000, 16, 0xFFFFFFFFu, 1);
++    b.int_enable = 1;
++    if (spu_jm_scan_fast(&b)) { fails++; printf("ran with interrupts on\n"); }
++    setup(&b, 0x30000, 16, 0xFFFFFFFFu, 1);
++    b.gpr[7]._u32[0] += 4;
++    if (spu_jm_scan_fast(&b)) { fails++; printf("ran with a length of half an entry\n"); }
++    g_spu_jm_scan = 0;
++    setup(&b, 0x30000, 16, 0xFFFFFFFFu, 1);
++    if (spu_jm_scan_fast(&b)) { fails++; printf("ran while switched off\n"); }
++    printf("test_spu_jm_scan: %u tables compared (%u with a job found), %u failures\n",
++           cases, candidates, fails);
++    return fails ? 1 : 0;
++}

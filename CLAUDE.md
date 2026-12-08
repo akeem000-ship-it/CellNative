@@ -1098,6 +1098,36 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     the player then; with the split it is worse than the split alone.
   - The settings file on the phone was put back to the news settings with no core lines and no
     limit (the core split by default).
+- Cutting the SPU threads' work, first step (7 December evening, at the desk; NOT yet run in the
+  game). Where the CPU went in run51 (one run's own profile, `prof_diff.py` in the scratchpad):
+  SPU threads 47% of all samples, PPU threads 38%, the renderer 12%. The biggest single item is the
+  job kernel's table scan (`spu_func_0003F8C8`, 8.0% of all samples), then `syscall` in the PPU's
+  "Job Manager" (5.8%), `spu_func_000034F8` (3.5%, a job program), `spu_step` 1.7%,
+  `spu_idle_after_cmd` 1.7%, `spu_wrch` 1.5%, `spu_drain_call` 1.5%, `spu_module_claim` 1.2%,
+  `sched_yield` 1.2%.
+  - The faster scan: `runtime/spu/spu_jm_scan.h` (in the patch). The lifter puts a call to
+    `spu_jm_scan_fast` at the head of the kernel's scan loop (0x3F8F8 to 0x3F938, matched by its
+    17 instruction words, `_JM_SCAN_LOOP` in `tools/spu_lifter.py`). It tests each 8-byte entry in
+    plain C (free mark, then this SPU's mask) and runs the lifted loop body only for the entries
+    that pass both, the last one that passed the first, and the last entry, so every register ends
+    as the lifted loop leaves it, in all four lanes. It declines (the lifted loop runs) with
+    interrupts on, an LS read diagnostic armed, or a length that is not whole entries.
+    `SPU_JM_SCAN=0` (settings file) turns it off; `CELLNATIVE_JM_SCAN=0` in the converter's
+    environment leaves the hook out of the lifted code. The log says `[spu-jm-scan] the job
+    kernel's table scan runs the faster way` once and every 10 s how many scans ran it, how many
+    entries each, and how many were left to the lifted loop.
+  - Checked on the phone, outside the game: `runtime/spu/tests/test_spu_jm_scan.c` (in the patch;
+    built with the NDK's clang, run over adb) compares it with the lifted loop on 20,000 random
+    tables (1 to 1,100 entries, starts on any 4-byte boundary, free and foreign entries, equal
+    keys, a job in the last entry), all 128 registers and the local store: 0 differences. A copy
+    with one step removed (the last entry that passed the first test not run) fails 4,861 times,
+    so the test can fail. Timed on cores 0-3 with a table of 1,024 entries, 0 to 8% of them busy:
+    4.3 to 4.7 us a scan lifted, 1.4 to 1.6 us the faster way.
+  - What it can give, an estimate: about two thirds of 8% of the game's CPU samples, so about 5%
+    of the CPU and a few us off each job hand-off (the scan is part of the 28 to 41 us step from a
+    job thread running to the next job's start). Not whole sound by itself.
+  - Pack H (pack G + this) was converted with the phone on USB; the convert lifts the kernel and
+    the job programs again (the lifter changed).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

@@ -1,7 +1,8 @@
 package org.cellnative.player;
 
 import android.app.Activity;
-import android.content.Intent;
+import android.content.Intent;
+import android.util.Log;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -55,6 +56,23 @@ public class LibraryActivity extends Activity {
         Library.dropOneOffTraces(this);
         build();
         Actions.handleImportIntent(this, getIntent(), this::refresh);
+        playFromIntent(getIntent());
+    }
+
+    /* A test run started over USB, with nobody at the phone (docs/unattended-runs.md):
+     *     adb shell am start -n org.cellnative.app/org.cellnative.player.LibraryActivity --es play BLUS30849
+     * starts that game as a tap on its tile would. The game screen itself is not exported, so the shell
+     * cannot open it; this screen is (it is the launcher's). Only a game already in the library starts,
+     * with its own settings. The extra is taken off the intent so a rotation does not start it again. */
+    private void playFromIntent(Intent intent) {
+        if (intent == null) return;
+        final String id = intent.getStringExtra("play");
+        if (id == null || id.isEmpty()) return;
+        intent.removeExtra("play");
+        Library.Game g = Library.find(this, id);
+        if (g == null) { Log.w("CellNative", "play: no game " + id + " in the library"); return; }
+        Log.i("CellNative", "play: starting " + id + " (asked for over USB)");
+        Actions.play(this, g);
     }
 
     @Override
@@ -62,6 +80,7 @@ public class LibraryActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         Actions.handleImportIntent(this, intent, this::refresh);
+        playFromIntent(intent);
     }
 
     private String themeShown;

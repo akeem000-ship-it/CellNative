@@ -1798,6 +1798,32 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would make the run unreadable: the course's GPU time swinging by more than 30% between
     neighbouring "off" windows (the scene changes faster than the windows), a crash or Vulkan error,
     or pipeline builds in every "on" window (hitches each time, not only the first).
+- The flat pixel program in windows, run (8 December 18:35, run68, pack O, N11 +
+  `PS3RECOMP_VK_FLAT_PS_TOGGLE=20`; the fan, a cool start at chip 26.9 C, skin 25.5 C; the owner
+  playing from the save onto the first course; started from the PC, see below). No crash, no Vulkan
+  error, the windows changed every 20.0 s as built, and each `[RSX gpu]` line carried its tag.
+  Scored on the course from the log read live at 6:00 (the first 2 s of each window and mixed
+  seconds left out; 7 "on" and 8 "off" windows):
+  - All GPU work a frame: 40.1 ms in "off" seconds, 10.7 in "on" (27% kept). The heaviest passes, by
+    number, with their draw counts about the same in both (the same scene): pass 25 9.0 -> 1.1 ms
+    (12%, 178 and 173 draws), pass 24 9.0 -> 0.6 (7%), pass 17 4.3 -> 0.6 (15%), pass 76 3.9 -> 0.5
+    (14%). Every window of a kind alike (off 36.7 to 44.8, on 9.5 to 11.5).
+  - So, by the rule written before it: per-pixel shading is the GPU's cost on the course (under 30%
+    kept). Rendering straight to memory is not (it would have stayed). The lost discards explain
+    little: 13 of 128 flattened programs had one.
+  - With the shading gone the course ran 29.5 fps while the phone was cool and 25 to 27 later (off
+    windows 20 to 22): the CPU side alone is near 30 cool and short of it warm.
+  - So the course's 30 fps rests first on cheaper pixel programs. Next: read the heaviest ones as
+    translated (`RSX_ENGINE_SHADER_DUMP=<dir>` writes `pipeN.ps.hlsl` for each pipeline, N being the
+    `pipe` that `[RSX gpu]` names), for full precision where half would do (Adreno runs fp16 at twice
+    the rate) and for what the translation adds to each program.
+- Starting a game from the PC (8 December, at the owner's word "you can start them automatically
+  now"; in the app since 18:34, ran once): the game screen is not exported, so `adb shell am start` of
+  it is refused. `LibraryActivity` (exported, the launcher's) now takes `--es play <ID>` and starts
+  that game as a tap on its tile would (`playFromIntent`), only a game already in the library:
+  `adb shell am start -n org.cellnative.app/org.cellnative.player.LibraryActivity --es play BLUS30849`.
+  `classes.dex` rebuilt with javac and d8 as above; the installed `app\player\java` otherwise matched
+  this repository. It started run68.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

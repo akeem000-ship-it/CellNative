@@ -1702,6 +1702,34 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     each of the game's own flip requests (`gcm_flip_request` in `libs/video/cellGcmSys.c`, not the
     walker's), and time 0 and the flip column of a `.pad` file count from the game's first flip. The
     log says `[run] the game's first flip N ms after the start`.
+- Step 3, the recording (8 December 17:48, run64, pack N, the owner playing on the screen from the
+  title onto the first course; `CELLNATIVE_INPUT_RECORD=course1`, `CELLNATIVE_SAVE_SNAPSHOT=course1`,
+  `CELLNATIVE_RUN_SECONDS=240`): `[run] save snapshot course1 taken: 7 files from
+  .../files/saves/BLUS30849/gamedata/dev_hdd0/home/00000001/savedata` (the place read in
+  `cellSaveData.c` is the right one), `[run] the game's first flip 1329 ms after the start`, `[input]
+  recording closed at 238700 ms`, `[run] complete after 240s (the game flipped 3886 times)`, a clean
+  exit. Read back by eye: 2,530 lines, 2,402 changes; ✕ pressed and let go eight times from 9.6 to
+  54.6 s (the menus), the left stick from 56.5 s (the course), 2,349 changes after the first minute,
+  keepalives where nothing changed, `# end 238700`. Plausible. The file is kept on the PC in
+  `Documents\CellNative\input\course1.pad` (the owner's input, not game data; it stays out of
+  the repository like the logs).
+- Step 4, the acceptance test, written before it runs: two replays of `course1`, nothing changed in
+  between, each from a cool start (chip 37.5 C, skin 36 C or less), the fan as in run58 to run61,
+  nobody touching the phone once the game is started. Settings: run61's (N11) plus
+  `CELLNATIVE_INPUT_REPLAY=course1`, `CELLNATIVE_SAVE_SNAPSHOT=course1` (both runs start from the save
+  the recording started from), `CELLNATIVE_RUN_SECONDS=270` (the script ends about 240 s after the
+  start), and `CELLNATIVE_ABORT_LEVEL=4` for 30 s as a safety (it has not fired in any fan run; a run
+  it ends is discarded).
+  - A run counts only with `[input] replay finished`, no `a person took over`, and `[run] complete`.
+  - The two agree, and the replay can carry an A/B, if all of these hold: both reach the course (the
+    heavy passes into 840x438 in `[RSX gpu]` from about the same second, within 5 s); over the same
+    seconds of the course, the mean `[RSX gpu]` ms a frame within 10% of each other and the course's
+    flips a second within 10%; the three heaviest passes the same in both (their draw counts within
+    15%). And the owner, watching, sees the rider take the same line (not needed for the numbers, but
+    a run that falls where the other did not is not the same run).
+  - If they do not: the replay by milliseconds drifts (the menus load faster or slower, and a press
+    lands on another screen). Then once with `CELLNATIVE_INPUT_CLOCK=frames` before saying the
+    replay cannot carry an A/B.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

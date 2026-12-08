@@ -1318,6 +1318,16 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   (syscall 0x8D, microseconds). So the job wait at 0x829E7C waits until the job is done; it cannot
   give up early and hand the renderer a half-skinned character. The broken character is still not
   explained; the next places to look are the skinning job's output buffer and the run's timeline.
+- The game-mode run, written before it (8 December, the user's yes): CellNative's game mode set back
+  from `battery` to `performance` (`adb shell cmd game mode performance org.cellnative.app`, read back
+  as performance). Everything else as run55 (pack I, the present thread, `PS3RECOMP_FLIP_PACE=30`,
+  `PS3RECOMP_RSX_SCALE=75`). Cool start, straight to the tutorial. Compared with run55 (which ran
+  under battery, by when it was found).
+  - If battery mode was what held the clocks: the cores held at 43% or more while the heat level is 0
+    to 2 (run49 to run51 and run55: 28 to 31% there), the tutorial's flips late less often (run55: up
+    to 170 of 300 in 10 s once hot), less slow motion as the player sees it, and the sound a little
+    better at the same heat level. Heat: the phone warmer sooner (more clock), level 3 before run55's 2:23.
+  - If not: the same 28 to 31% at levels 0 to 2, and run55's figures within its spread.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

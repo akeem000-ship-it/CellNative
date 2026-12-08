@@ -506,3 +506,10 @@ a wrong turn — the audit's second candidate was right and fp32 is the thing to
 
 Either way the 17% figure quoted earlier in this note is withdrawn as inapplicable, on the
 audit's evidence.
+
+### Running that test twice without a person at the phone
+
+`docs/unattended-runs.md` is the spec for it: pad input recorded once by hand and replayed
+through `ps3recomp_touch_pad_set`, so A and B get byte-identical input, with the app stopping
+itself on a time limit and on a heat limit rather than depending on the harness. The owner's
+constraint is that the stopping lives in the app, and the first runs happen with him watching.

@@ -651,8 +651,13 @@ static bool core_split_default(void)
     static int on = -1;
     if (on < 0) {
         const char* e = getenv("CELLNATIVE_CORE_SPLIT");
+        /* The Fold8's layout: cores 0-5 one group at one top clock, 6-7 a faster one. A phone of
+         * 8 cores with little cores at 0-3 (1+3+4, 3+4+1 and the like) would put the six SPU
+         * kernels on its little cores, so every core of 0-5 must have core 0's top clock. */
+        bool same = true;
         const long c0 = cpu_max_khz(0), c6 = cpu_max_khz(6), c7 = cpu_max_khz(7);
-        on = !(e && e[0] == '0') && sysconf(_SC_NPROCESSORS_CONF) == 8 && c0 > 0 && c6 > c0 && c7 > c0;
+        for (int c = 1; c < 6; c++) if (cpu_max_khz(c) != c0) same = false;
+        on = !(e && e[0] == '0') && sysconf(_SC_NPROCESSORS_CONF) == 8 && c0 > 0 && same && c6 > c0 && c7 > c0;
     }
     return on == 1;
 }
@@ -686,7 +691,9 @@ static void* cpu_report_thread(void* arg)
     std::vector<int32_t> adpf_tids;
     cpu_set_t spu_cores;
     const char* spu_cores_s = getenv("CELLNATIVE_CORES_SPU");
-    if (!spu_cores_s && core_split_default()) spu_cores_s = "0-3";     /* the core split's default */
+    /* The core split's default, only when it also chose the other threads' cores: with
+     * CELLNATIVE_CORES set by hand (older settings files) the SPU threads stay with them. */
+    if (!spu_cores_s && !getenv("CELLNATIVE_CORES") && core_split_default()) spu_cores_s = "0-3";
     const bool spu_cores_on = spu_cores_s && parse_cores(spu_cores_s, &spu_cores);
     const char* const spu_cap_s = getenv("CELLNATIVE_CLOCK_CAP_SPU");
     const int spu_cap = spu_cap_s ? atoi(spu_cap_s) : 0;
@@ -766,10 +773,12 @@ static void* cpu_report_thread(void* arg)
                     ssize_t m = read(fd, sb, sizeof sb - 1);
                     close(fd);
                     unsigned long long run_ns = 0, wait_ns = 0;
-                    if (m > 0) { sb[m] = 0; if (sscanf(sb, "%llu %llu", &run_ns, &wait_ns) == 2) runq_read = true; }
-                    rq_now[tid] = { run_ns, wait_ns };
+                    bool good = false;
+                    if (m > 0) { sb[m] = 0; good = sscanf(sb, "%llu %llu", &run_ns, &wait_ns) == 2; }
+                    if (good) runq_read = true;
+                    if (good) rq_now[tid] = { run_ns, wait_ns };     /* a failed read is not a zero */
                     auto rq = rq_last.find(tid);
-                    if (rq != rq_last.end() && wait_ns >= rq->second.second && run_ns >= rq->second.first) {
+                    if (good && rq != rq_last.end() && wait_ns >= rq->second.second && run_ns >= rq->second.first) {
                         const double w = (double)(wait_ns - rq->second.second) / 1e6 / secs;   /* ms a second */
                         const double r = (double)(run_ns - rq->second.first) / 1e6 / secs;
                         const bool handout = name.find("Job") != std::string::npos || name.find("Audio") != std::string::npos ||
@@ -1527,7 +1536,11 @@ static void start_cpu_report()
     const char* e = getenv("CELLNATIVE_CPU");
     const bool show = !(e && e[0] == '0');
     adpf_init();
-    if (!show && s_adpf.off) return;
+    /* The thread also moves the SPU threads to their cores (the core split, CELLNATIVE_CORES_SPU,
+     * CELLNATIVE_CLOCK_CAP_SPU): without it they would stay on the other threads' cores. */
+    const bool place_spu = getenv("CELLNATIVE_CORES_SPU") || getenv("CELLNATIVE_CLOCK_CAP_SPU") ||
+                           (!getenv("CELLNATIVE_CORES") && core_split_default());
+    if (!show && s_adpf.off && !place_spu) return;
     pthread_t t;
     if (pthread_create(&t, NULL, cpu_report_thread, show ? (void*)1 : NULL) == 0) pthread_detach(t);
 }
@@ -1616,8 +1629,9 @@ int SDL_main(int argc, char** argv)
     const char* cores_s = getenv("CELLNATIVE_CORES");
     if (!cores_s && core_split_default()) {
         cores_s = "4-7";
-        printf("[cellnative] the core split (the default on this phone): SPU threads on cores 0-3, the "
-               "other game threads on 4-7 (CELLNATIVE_CORE_SPLIT=0 turns it off)\n");
+        const char* sc = getenv("CELLNATIVE_CORES_SPU");
+        printf("[cellnative] the core split (the default on this phone): SPU threads on cores %s, the "
+               "other game threads on 4-7 (CELLNATIVE_CORE_SPLIT=0 turns it off)\n", sc ? sc : "0-3");
     }
     if (const char* cs = cores_s) {
         cpu_set_t set;

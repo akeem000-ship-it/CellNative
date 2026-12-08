@@ -1344,6 +1344,60 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - The save: the first start that went past the tutorial by a save. Saving works across starts.
   - What it says: performance mode makes the phone hot faster, and was not tested against battery in the
     same scene. Battery mode (what Samsung picks) stays the working setting.
+- Code review of the last two days' changes (8 December, at the user's request: "look back over your
+  own code thoroughly three times"). Pass 1: four independent readers, one per area (the scan and the
+  flip pacer; the idle kernels and the hand-off; the renderer's scale, `[RSX shown]` and the present
+  thread; the app, the heat tool and the lifter tools). Pass 2: every finding checked in the code by me
+  before any change. Pass 3: a fifth reader on the fixes alone, which found one fault in them (below).
+  All fixes compile with the build's flags, no new warning; the patch reverse-applies in both trees.
+  None has run on the phone: they reach it with the next convert (the scan header is in the lifted
+  SPU code, so that convert recompiles the kernel). Fixed:
+  - The flip pacer could hold the RSX walker: the walker's own FIFO drain calls
+    `cellGcmSetFlipCommand` for flip words that are not CellNative's marker and for driver methods
+    0xE920/0xE924, on its own thread and under the FIFO lock. A thread-local flag set around those two
+    calls (`gcm_flip_from_walker`) keeps the pacer to the game's own flips. SSX flips through the
+    marker, so its runs were not affected.
+  - The present thread's show thread, rebuilding the swapchain (rotation, fold/unfold, out of date), ran
+    the walker's async-batch wait through the guarded `vkDestroySwapchainKHR` and could free the
+    walker's dead images twice or wait on a fence the walker was resetting. It now skips that wait
+    (`vk_on_show_thread`); the device is idle by then. Normal play never rebuilt, so run54/run55 could
+    not have shown it.
+  - The core split's phone check took any 8-core phone whose cores 6-7 beat core 0, so on 1+3+4 or
+    3+4+1 phones the six SPU kernels would go to the little cores. Now cores 1-5 must also have core 0's
+    top clock.
+  - With `CELLNATIVE_CPU=0` and the hint session off, the report thread did not start and the SPU half
+    of the split was never applied (every game thread on 4-7). It now starts when SPU placement is due.
+  - An older settings file with `CELLNATIVE_CORES` set by hand still got the SPU default 0-3; now the
+    SPU default applies only when the split chose both halves. The split's log line names the SPU cores
+    really used.
+  - `[runq]`: a failed schedstat read was stored as zero, so the next good read reported a thread's whole
+    life as one 5 s figure; now it is skipped.
+  - The idle kernels' 2 ms net nap had a wall-clock deadline: a clock step lengthened it. On Android it
+    now waits on the monotonic clock (`pthread_cond_clockwait`). Pass 3 found this fix as first written
+    broke the Windows build (the helpers outside the POSIX-only block); fixed.
+  - `[spu-jm-scan]`: declines with interrupts on or a read diagnostic were not counted, so "0 left to
+    the lifted loop" proved nothing. Now counted, as "loop passes left to the lifted loop" (one per
+    entry walked, the hook being at the loop's head). run52's reading stands: the scans themselves were
+    run52's 2,100,000 fast ones with 2 entries run lifted, so the kernel scans with interrupts off.
+  - `tools/heat.py report` stopped on a short CSV row; it now skips the missing values.
+  Found and NOT changed (left with the reason):
+  - The renderer's scale: the window-position fix in pixel programs uses one factor (100/pct) for every
+    target, so a target of 1 to 3 pixels, or a size that does not divide, is off by a pixel; scaled
+    writes into a target round outward and overwrite a neighbouring pixel. SSX's sizes divide at 75 and
+    50.
+  - The show thread's rare error paths leave an acquired image unpresented and its semaphore signalled;
+    `vk_window_drop` can run off the main thread if a swapchain rebuild fails; the hint session is fed
+    the show thread's intervals in present-thread mode.
+  - The idle kernels: a piece of news left to an SPU that then runs an interpreted job waits for it or
+    for a net nap; wakes at a job start do not move the generation (latency only); places in
+    `s_hot_side` are never freed (15 contexts before the shared place; SSX uses six). No lost wake-up
+    longer than the net nap was found.
+  - The hand-off short-circuit (`SPU_HANDOFF_SHORT`, a test setting, off) follows guest pointers in a
+    node before checking its kind; its kinds line names the queue's first node.
+  - `ClockLimit`: a limit with no end (`CELLNATIVE_SPERF_MS=0`) relies on the service noticing the
+    game's death; the default 4 s request lapses by itself.
+  - The lifter's switch tables are read forward and unsigned only (entries lost, not wrong ones).
+  - `func_00A5CDC0` (read the same morning): see above, the job wait cannot give up early.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

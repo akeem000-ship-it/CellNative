@@ -447,7 +447,7 @@ def report(args):
             v = row.get(col, "")
             try:
                 return float(v)
-            except ValueError:
+            except (TypeError, ValueError):     # a short row gives None
                 return None
         for col, to in (("t_SKIN", "skin"), ("t_AP", "ap"), ("t_BAT", "bat"), ("status", "status"),
                         ("gpu_cap_MHz", "gcap")):

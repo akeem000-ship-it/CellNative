@@ -1017,6 +1017,10 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   this phone)`. Why: run45, run46, run47, run49 held 28 to 30 fps in the tutorial at most clock
   levels, against 11 to 25 without it (run44); the player found the gameplay "much smoother".
   It costs nothing measured in the sound, and does not help the heat.
+  - Ran once as the default (pack G, the user's own start just after the install, about 5 minutes,
+    no core line in the settings): the log said `the core split (the default on this phone)`, the
+    game's threads on 4-7, the SPU threads on 0-3. From 1:30 on: median 29.3 fps, lowest tenth
+    24.3, 28.1 pictures a second on the screen, 54% held exactly 8 refreshes. Not a cool start.
 - The heat reading, written before it runs (7 December evening): run48's settings again (SPU
   kernels on cores 0-1, the rest on 4-7, so cores 2-3 have no game thread), now with the per-core
   columns of `tools/heat.py` and a sampler (`idle_sampler.sh` in the session's scratchpad) that

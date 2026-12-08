@@ -1622,6 +1622,24 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would show it wrong: a Vulkan error or a crash; a picture with draws out of order or stale
     (the barrier at a batch's start failing to order two batches of one frame); long frames as before
     (then the long frame is something else: the GPU's own heavy frames, or the CPU).
+- Pack L's run (8 December 17:20, run61; run60's settings, the fan, a cool start at skin 24.6 C; about
+  4 min on the course, no crash, no Vulkan error). The player: "still studdering". Scored:
+  - `vk_eng_draw` is gone from `[RSX wait]` (run60 8.5 ms a frame). Held.
+  - Seconds with a frame over 100 ms: 103 of 206 (50%; run60 183 of 247, 74%), over 150 ms 16 (36);
+    the mean of each second's worst frame 100 ms (119). Predicted under half: on the line.
+  - p95 of the one-second lines 92.7 ms (run60 114; predicted under 90): just short. The average
+    18.5 fps, 54.8 ms a frame (run60 16.9, 60.5): held. `[RSX gpu]` 43.6 ms a frame (48.3).
+  - Where the wait went: `vk_present_window` (the copy to the screen's image, waited on with a fence)
+    rose from 0.4 to 4.9 ms a frame. The copy is queued behind everything already submitted, so the
+    work the mid-frame flush used to wait for is now waited for there. It is over 2 ms in 98% of the
+    seconds with a frame over 100 ms and in 28% of the others.
+  - The long frames now look like heavy GPU frames: seconds with one average 46.9 ms of GPU a frame
+    against 42.6 in the others, about what one frame with 50 ms more GPU work in a second of 17 frames
+    would add. Not shown frame by frame (`[RSX gpu]` is a per-second mean). So the stutter that is
+    left is the GPU's own uneven work, and the next lever is the GPU: the flat pixel program test.
+  - From run58 to run61, one change each, the course went from 14.0 to 18.5 fps (74 to 55 ms a frame)
+    and the share of seconds with a frame over 100 ms from about 74% to 50%. The player felt no
+    difference after run58; the GPU frame time (44 to 50 ms) is the floor all four sit on.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

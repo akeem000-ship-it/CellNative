@@ -1410,6 +1410,22 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   Built and linked here with the NDK's clang (the old files fail with CI's errors); not run here,
   CI ran them on this branch's push (run 48106521183, commit 7c5df4c): all ten passed on arm64. The ten are off `tools/ci-known-failures.txt` on this
   branch. `ppu_fs.cpp` is compiled into the build tree (pack J has it; no new warning).
+- `docs/heat-hardware.md` (from main, 8 December) asks about the GPU's memory traffic on a tiler.
+  Read at the desk against the renderer and run46's `[RSX gpu]` lines (tutorial, before the scale):
+  - Every render pass in `rsx_vulkan_backend.c` (`vk_create_render_pass`, `vk_eng_render_pass`)
+    loads and stores every attachment (`LOAD_OP_LOAD`/`STORE_OP_STORE`, stencil too), in
+    `VK_IMAGE_LAYOUT_GENERAL`, and clears are separate `vkCmdClear*Image` calls before the pass.
+    On a tiler a cleared target is written out whole and read straight back by the pass.
+  - It is not where the GPU time goes: the two heavy passes take 14 to 19 ms each for 4 to 12
+    draws into 1120x584, while loading and storing that colour and depth (about 5 MB) is roughly
+    0.1 ms of memory traffic. The scale at 75% (56% of the pixels) took the GPU time from 42 to
+    46 ms to 25 to 30: the cost follows the pixels, so it is per-pixel work in those passes.
+  - Not ruled out, and not readable at the desk: the driver rendering those passes straight to
+    memory instead of in tile memory (Adreno does this for some passes), which would also follow
+    the pixels and would make every depth test and blend a memory access. What the pixel programs
+    of pipes 5, 13 and 79 cost per pixel (fp32 throughout) is the other candidate. A GPU profile on
+    the phone (Snapdragon Profiler, or the driver's own counters) tells the two apart; no change
+    made. Clearing inside the pass (`LOAD_OP_CLEAR`) would save little by the figures above.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

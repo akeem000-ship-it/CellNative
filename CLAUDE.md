@@ -1328,6 +1328,22 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     to 170 of 300 in 10 s once hot), less slow motion as the player sees it, and the sound a little
     better at the same heat level. Heat: the phone warmer sooner (more clock), level 3 before run55's 2:23.
   - If not: the same 28 to 31% at levels 0 to 2, and run55's figures within its spread.
+- The game-mode run (8 December 06:51, run56; pack I, run55's settings; a cool start at chip 31.2 C,
+  skin 30.8 C; about 3:20; the log is still on the phone, not pulled, the phone was unplugged after):
+  - The mode does not stay: set to performance before the start, it read `battery` again once the game
+    was in front. Samsung's game service (`SGM:GameManager ... identifyForegroundApp`) sets it at each
+    launch, so every run so far ran in battery mode. Set again at 06:52:23 it held to the end.
+  - With performance from 1:10: the cores went from 28 to 97% of their clock within 20 s, chip 69 C and
+    skin 48.4 C, heat level 4 at about 2:05 (run55 never in 15 minutes), then cores 0-5 held to 49 to
+    55%, the GPU to 422 to 578 MHz.
+  - Not comparable with run55 for the picture: the save carried over and the game started on the first
+    course (the Rockies), not the tutorial. The first course ran 8 to 9 flips a second, every one after
+    its slot (4 to 5 fps there on 6 December, in a build with neither the scale nor the core split);
+    on the screen nearly every picture held 9 refreshes or more. Sound 58 to 103 blocks of 188 a second.
+    The player: "slow stopping".
+  - The save: the first start that went past the tutorial by a save. Saving works across starts.
+  - What it says: performance mode makes the phone hot faster, and was not tested against battery in the
+    same scene. Battery mode (what Samsung picks) stays the working setting.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

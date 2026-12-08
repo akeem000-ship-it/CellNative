@@ -1582,6 +1582,21 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would show it wrong: a crash or a Vulkan error (`[RSX vulkan]` lines with a failed call),
     a picture with stale or wrong targets (a framebuffer used after its target was released), or the
     wait still there.
+- Pack K's run (8 December 17:00, run60; run59's settings, the fan, a cool start at skin 33.6 C, chip
+  34.8 C; about 4:30; no crash, no Vulkan error, the same 66 "failed" lines as run59 (optional script
+  files the game looks for)). Scored:
+  - `vk_eng_drop_framebuffers` is gone from `[RSX wait]` (not in one line; run59 9.6 ms a frame).
+    Held.
+  - The course: 16.9 fps on average, 60.5 ms a frame, p95 114 ms (run59 15.6, 66.4, 126; run58 14.0,
+    74.3, 122). Predicted 17 or more and 55 to 58 ms: just short. `[RSX gpu]` 48 ms a frame (52, 50).
+  - What is left between the frame and the GPU's time: the CPU's own part, which shows where the clock
+    is held. In one stretch at heat level 0 with cores 0-5 held to 49% (the battery mode's cap, seen
+    since run49), the frame was 55 ms with 33 ms of GPU. `vk_eng_draw` still waits 0.24 times a frame,
+    8.5 ms (a frame over 1,024 draws, or a ring filling).
+  - From the three runs on the first course with the fan (58 to 60), each one change: the batch of
+    1024 and the deferred framebuffers together took the course from 14.0 to 16.9 fps (21%), the
+    present thread being off as in run58. Both are in the build or the settings now: the batch size
+    is a setting (`VK_DRAW_BATCH_MAX=1024`), not yet a default; the framebuffer change is in the patch.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

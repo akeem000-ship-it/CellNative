@@ -1449,6 +1449,37 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     depth test early and B is cheaper for that reason too. The log says how many flattened
     programs had one (`engine: flat pixel program ... had a discard`); if many did, a fall in B
     overstates the shading cost.
+- run56's log, pulled at 8 December evening (the first course, the Rockies; `runs6-12-08-run56`):
+  - The course ran 83 to 119 flips in 10 s, every one after its slot. On the screen nearly every
+    picture was held 9 refreshes or more (`[RSX shown]`), 20 to 32 ms later than asked. No
+    `[RSX gpu]` lines (the present thread stops them), so the GPU's share is not in the log.
+  - The engine's colour target table (64 entries) is full on the course and thrashes. The game
+    renders into a stream of 128x128 targets, a new one at each 64 KB step from 0x0B503400 to at
+    least 0x0C0A3400 (about 200). The target churn lines show 5 to 10 creates and as many releases
+    a second for the whole course, about one a frame at 8 to 9 frames a second. Before that, the
+    log has "every entry was used this frame or the last, none evicted" (a target with no slot,
+    drawn nowhere). Those lines stop after 8, so how often that happened is not known. The tutorial
+    runs (run46, run54, run55) fill the table too, all 12 log lines.
+  - What it costs, read in the code: an evicted target's content is gone (what the game later samples
+    from it comes from guest memory, never written), and each new one is an image created, cleared
+    and seeded from guest memory. With batching on that is not a GPU wait.
+- Pack J, written before it runs (8 December evening): pack I + the review fixes + the CI fixes + the
+  flat pixel program (off) + the colour target table at 256 instead of 64
+  (`RSX_DRAW_ENGINE_SURFACES` in `libs/video/rsx_draw_engine.c`, in the patch). Only the last can
+  change what the game does with the settings on the phone (N9: present thread, flip pace 30, scale
+  75), and the review fixes that can (the core split's checks, the naps' clock) do nothing on this
+  phone in normal play. Compared with run56 on the first course; run56 had performance mode from
+  1:10, this run gets what Samsung sets (battery), so clocks differ and only the clock-free figures
+  compare.
+  - The table: no `surface table full` line on the course, and the target churn lines on the course
+    under 1 create a second once the tiles exist (run56: 5 to 10).
+  - The picture: textures on the course that were black, flat or flickering may now be right; ask
+    the player. If the tiles are something the player never sees, no visible change.
+  - The frame rate: no prediction from the table alone (creating a target is not a GPU wait); if the
+    course's flips a second rise at the same clock, the churn was costing frames.
+  - What would show it wrong: churn still 5 or more a second (the tiles are more than 256, or they
+    are re-made for another reason, e.g. a format or size change), or a crash or missing picture
+    (memory).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

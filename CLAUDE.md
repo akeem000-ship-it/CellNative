@@ -1426,6 +1426,29 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     of pipes 5, 13 and 79 cost per pixel (fp32 throughout) is the other candidate. A GPU profile on
     the phone (Snapdragon Profiler, or the driver's own counters) tells the two apart; no change
     made. Clearing inside the pass (`LOAD_OP_CLEAR`) would save little by the figures above.
+- The flat pixel program, a diagnostic (8 December afternoon, at the desk; in the build tree and
+  the patch, NOT yet run). `docs/heat-hardware.md` on main answered the tiler audit above: Adreno
+  picks per pass between tile memory and rendering straight to memory, and few draws a pass (the
+  heavy passes have 4 to 12) is one of the triggers it names for the second. Its test, built here:
+  `PS3RECOMP_VK_FLAT_PS=all` (settings file; or a list of the numbers `[RSX gpu]` prints as "pipe
+  N", which are given out in creation order and so may differ between runs) gives those pipelines
+  a pixel program that writes one constant colour. Draws, geometry, depth, stencil, blending,
+  colour masks and passes stay as they are. The picture is wrong on purpose (menus unreadable with
+  `all`). `vk_eng_flat_ps` in `libs/video/rsx_vulkan_backend.c`; the HLSL compiles with the Vulkan
+  SDK's `glslangValidator` for 1 and 4 targets; ninja built it, no new warning.
+  - The run, written before it: two runs from the same scene, same start temperature, without the
+    present thread (it stops the `[RSX gpu]` lines) and without the scale, so the passes compare
+    with run46: A without the setting, B with `PS3RECOMP_VK_FLAT_PS=all`. The save now starts on
+    the first course, so that is the scene; compare at the same GPU clock limit (`[heat]` lines),
+    from the first minute.
+  - Rendering straight to memory (main's candidate): the heaviest two passes keep 70% or more of
+    their time in B.
+  - Per-pixel shading cost (the audit's other candidate): they fall to under 30% in B.
+  - Between the two: both play a part; then a GPU profile is still needed.
+  - A caveat for reading B: a program that discards loses its discard, so more pixels pass the
+    depth test early and B is cheaper for that reason too. The log says how many flattened
+    programs had one (`engine: flat pixel program ... had a discard`); if many did, a fall in B
+    overstates the shading cost.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

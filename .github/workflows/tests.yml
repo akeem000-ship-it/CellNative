@@ -1,0 +1,121 @@
+# ps3recomp's test suite, run on native arm64 — the architecture the phone uses.
+#
+# Nothing here touches a game: the suite builds the runtime's own tests from source.
+# No game files, keys or packs are involved, and none may ever be added to this workflow.
+#
+# arm64 runners are free and unlimited on public repositories (`ubuntu-24.04-arm`).
+name: tests
+
+on:
+  push:
+    branches: [main, heat-and-sound-work]
+    paths-ignore: ['**.md', 'docs/**', 'releases/**', 'LICENSE', 'app.ico']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'releases/**', 'LICENSE', 'app.ico']
+  workflow_dispatch:
+
+jobs:
+  suite:
+    name: test suite (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build python3 libsdl2-dev
+
+      - name: ps3recomp at the pinned commit, with our patch
+        run: tools/ci_fetch_ps3recomp.sh ps3recomp
+
+      - name: Run the suite
+        run: tools/ci_tests.sh ps3recomp tools/ci-known-failures.txt
+
+      - name: Logs of the tests that failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failing-test-logs
+          path: ps3recomp/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  vulkan:
+    name: Vulkan backend (arm64, software Vulkan)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake ninja-build python3 libsdl2-dev \
+            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-dev glslang-tools
+
+      - name: ps3recomp at the pinned commit, with our patch
+        run: tools/ci_fetch_ps3recomp.sh ps3recomp
+
+      - name: Build the Vulkan tests
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S ps3recomp -B hostvk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DPS3RECOMP_BUILD_TESTS=ON -DPS3RECOMP_RSX_VULKAN=ON
+
+          # test_vulkan_direct_present and test_vulkan_engine_paths exist only when
+          # CMakeLists.txt sets PS3RECOMP_SPIRV_TRANSLATION (glslang found, with the
+          # glslang::glslang and glslang::SPIRV targets: Ubuntu's glslang-dev, whose
+          # cmake config also needs /usr/bin/glslang from glslang-tools) and SDL2
+          # is found (libsdl2-dev). Without them ninja says "unknown target", which does
+          # not say which package is missing — so say it here.
+          for t in test_vulkan_direct_present test_vulkan_engine_paths; do
+            ninja -C hostvk -t targets all 2>/dev/null | grep -q "^$t:" || {
+              echo "$t was not generated. The configure output above says why:"
+              echo "  'glslang not found'  -> glslang-dev (and glslang-tools) is missing"
+              echo "  'SDL2 not found'     -> libsdl2-dev is missing"
+              exit 1
+            }
+          done
+          ninja -C hostvk test_vulkan_backend_smoke test_vulkan_direct_present test_vulkan_engine_paths
+
+      # The renderer's invariant: whichever way a frame is submitted, the pixels are the same.
+      # This is what would have caught the batching and the left-on-the-GPU changes going wrong.
+      - name: Same pixels however a frame is submitted
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LOADER_DRIVERS_SELECT: lvp_icd*
+        run: |
+          set -eu
+          cd hostvk
+          ./test_vulkan_backend_smoke smoke.out
+
+          # test_vulkan_direct_present takes LABEL and OUT and does one present mode a
+          # process, by its own header: run it once a mode and compare the frames. The
+          # read-back present is the reference; the direct path and the present thread
+          # must leave the same bytes. The present thread is the path the Vulkan work of
+          # 7 December added, so this is the check that matters most here.
+          ./test_vulkan_direct_present readback present-readback.out
+          PS3RECOMP_VK_DIRECT_PRESENT=1 \
+            ./test_vulkan_direct_present direct present-direct.out
+          PS3RECOMP_RSX_PRESENT_THREAD=1 \
+            ./test_vulkan_direct_present thread present-thread.out
+          for f in present-direct present-thread; do
+            cmp present-readback.out "$f.out" \
+              || { echo "present mode differs from the read-back present: $f"; exit 1; }
+          done
+          echo "all three present modes produced the same frame"
+
+          for batch in 0 1; do
+            for async in 0 1; do
+              VK_DRAW_BATCH=$batch VK_ASYNC_PRESENT=$async \
+                ./test_vulkan_engine_paths "paths-b$batch-a$async.out"
+            done
+          done
+          for f in paths-b0-a1 paths-b1-a0 paths-b1-a1; do
+            cmp "paths-b0-a0.out" "$f.out" || { echo "pixels differ: $f"; exit 1; }
+          done
+          echo "all four submission paths produced the same pixels"

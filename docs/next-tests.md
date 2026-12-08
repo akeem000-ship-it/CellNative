@@ -238,3 +238,29 @@ What the conclusion should contain:
 Put it in `CLAUDE.md` where you keep the state, and say in the hourly update that it is there.
 Then run that one test, not a combination: a combination that comes out well tells you nothing
 about which part did it, and there have now been enough combinations.
+
+---
+
+## Added 8 December: a second note beside this one
+
+`docs/cpu-levers.md` is the companion to this note, written the same way (from the repository
+alone, after the runs of 7 December and the code review of the 8th). This note is about *where
+the work goes*; that one is about *making the same work cheaper*, and the two do not depend on
+each other.
+
+The short version, because it should not wait for a conclusion here:
+
+- **PGO is built into the converter, documented in `docs/performance.md`, and has never been
+  run.** No log has ever had a `[pgo]` line; `CLAUDE.md` mentions it zero times. 48,935 lifted
+  functions in a 1.1 GB `libmain.so` are compiled with the compiler guessing every branch.
+  One counting build, one play session, one convert.
+- **Perfetto** records `sched_switch`, `sched_waking`, `cpu_idle` and `cpufreq` from the kernel
+  and is already on the phone. It reports directly what the last two days inferred from
+  `/proc` sampling, which includes the run-queue question in test 1 above.
+- **simpleperf** needs one manifest line (`<profileable android:shell="true" />`) and then gives
+  hardware counters, which answers whether the 16 to 19 µs of a job is spent stalled on
+  instruction memory. That answer reorders the rest of the list.
+- Timer slack is already set on the SPU idle kernels and **not** on the PPU job threads,
+  the audio thread or the renderer's threads.
+- `sys_semaphore_wait` sleeps with no bounded spin first; on bionic `pthread_cond_wait` is
+  already a futex, so the cost is the sleep, not the primitive.

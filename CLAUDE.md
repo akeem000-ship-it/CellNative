@@ -1599,6 +1599,29 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     is a setting (`VK_DRAW_BATCH_MAX=1024`), not yet a default; the framebuffer change is in the patch.
   - The player: "the same" as run59. 15.6 to 16.9 fps (66 to 60 ms a frame) is not a difference a
     player sees; the frames that stand out are the long ones (p95 114 to 126 ms in all three runs).
+- The long frames, read from run60's log at the desk (8 December evening; no new run):
+  - On the course 183 of 247 one-second `[RSX FPS]` lines have a frame over 100 ms, 36 one over 150:
+    nearly every second has one long frame among frames of about 60 ms. That, not the average, is
+    what the player sees, and why 14 to 16.9 fps felt "the same".
+  - They go with the mid-frame flush that is left: the `[RSX wait]` line after a second with a frame
+    over 100 ms has a `vk_eng_draw` wait in 69 to 76% of them (mean 6 to 7 ms a frame), against 16%
+    (0.9 ms) of the seconds without one. A frame overflows the batch when it has more than 1,024 draws
+    or a ring fills (one pass had 507,000 vertices; a vertex is 16 bytes a slot in the 64 MB ring), and
+    that flush was a submission with a wait for everything so far.
+  - Built (pack L = pack K + this, NOT yet run): a flush that only makes room (a ring, the sets, the
+    draw count; seven places) goes the present's way, `vk_eng_flush_async`: submitted without a wait,
+    the recording goes on in the other set, after waiting only for the batch before. The next batch
+    begins with a full barrier (`present_order`), so it is ordered after it. Flushes that need the
+    work done (destroys, read-backs) still wait, and they already wait for the in-flight batch.
+    `vk_eng_flush_room` in `libs/video/rsx_vulkan_backend.c`, in the patch; `VK_FLUSH_ROOM_ASYNC=0`
+    turns it off. Compiled into the build tree, no warning.
+  - Predictions for its run (run60's settings, the fan, a cool start, the first course):
+    `vk_eng_draw` in `[RSX wait]` under 2 ms a frame (run60 8.5); seconds with a frame over 100 ms
+    under half of the course (run60 183 of 247); p95 of the one-second lines under 90 ms (run60 114);
+    the average a little better (60 ms a frame or less). The GPU's work as before.
+  - What would show it wrong: a Vulkan error or a crash; a picture with draws out of order or stale
+    (the barrier at a batch's start failing to order two batches of one frame); long frames as before
+    (then the long frame is something else: the GPU's own heavy frames, or the CPU).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

@@ -1286,6 +1286,21 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     46.6 C; CPU mean 401%. With the 75% scale, the pacer and a cool start at once, which one did it is
     not known.
   - Saving: `SAVE complete` three times during play (not only at the start), the first run seen to.
+- Another emulator on the same phone, for a comparison (7 December 22:00, the user's idea): ARMSX3
+  (`com.armsx3.play`, built on RPCS3; installed by the user, with the user's own firmware; nothing of
+  it is in this repository). `tools/heat.py watch --process com.armsx3.play` follows another
+  program's process instead of CellNative's game (new option).
+  - Its first start compiles the game's PPU code on the phone and builds a cache: during that the
+    cores were held to 28% and the skin stayed about 40 C.
+  - The first run (22:00:47 to 22:04:51, from skin 40.5 C, warmed by the compile): all six SPU threads
+    at about a full core each (`top -H`: 69 to 111%), against 150 to 200% for our six together; skin
+    45 to 46 C within 4 minutes, the chip at about 50 C (61 C at the start); cores 0-5 held to 28% and
+    6-7 to 21% from about 40 s; the GPU held at its lowest clock (222 MHz) throughout, which our runs
+    seldom reach. So the same game under an emulator that spins its SPUs is no cooler: the heat is
+    the game's workload, and our sleeping job kernels are the better side. Frame rate, sound and
+    picture as the player saw them are not recorded yet. `dumpsys SurfaceFlinger --latency` gave
+    nothing for its SurfaceView, so its frame times are not measured.
+  - A second run from a cool start (22:11:36, chip 41.2 C, skin 36.5 C) is under way.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

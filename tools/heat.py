@@ -15,6 +15,8 @@
       of the group went idle, per second; clkN_mean_MHz is the clock averaged over the
       time, clkN_floor_MHz the lowest clock the system allows the group right now.
       After them, deep_cpuN: each core's own share of time in its deeper idle state.
+      --process NAME follows another program instead (another emulator, for a comparison):
+      it counts as running while a process of that name exists.
 
   heat.py report LOG [SAMPLES.csv] [--every 60] [--zero EPOCH]
       A table over the run: heat next to load. Heat comes from the log's own [heat]
@@ -64,10 +66,19 @@ _PROBE = (
 )
 
 
+# watch --process NAME: follow another program's process (another emulator, for a comparison)
+# instead of CellNative's game process.
+_OTHER = None
+
+
 def _probe():
     """One sample as a dict, or None when the phone did not answer."""
     try:
-        r = subprocess.run(["adb", "shell", _PROBE], capture_output=True, text=True,
+        probe = _PROBE
+        if _OTHER:      # another program's process: it runs while the process exists
+            probe = probe.replace("pidof " + PACKAGE + ":game", "pidof " + _OTHER).replace(
+                "ps -T -p $p -o CMD 2>/dev/null | grep -c -E '^(ppu |spu)'", "echo 1")
+        r = subprocess.run(["adb", "shell", probe], capture_output=True, text=True,
                            timeout=25, errors="replace")
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -215,6 +226,8 @@ def _between(prev, cur):
 
 
 def watch(args):
+    global _OTHER
+    _OTHER = args.process
     out = args.out
     rows, cols, seen_game, misses, gone = 0, None, False, 0, 0
     before = None                            # the counters of the sample before
@@ -519,6 +532,9 @@ def main():
     w.add_argument("--wait", type=int, default=3600,
                    help="give up when no game has been started after this many seconds")
     w.add_argument("--keep-going", action="store_true", help="do not stop when the game exits")
+    w.add_argument("--process", default=None,
+                   help="follow this process instead of CellNative's game (e.g. another emulator's "
+                        "package name); it counts as running while the process exists")
     w.set_defaults(fn=watch)
     r = sub.add_parser("report", help="heat next to load, over a run")
     r.add_argument("log")

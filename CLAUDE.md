@@ -1522,6 +1522,36 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What could change besides: without the present thread the walker does the frame cap's sleep
     again (the pairs of run46); the pacer at the flip should keep them apart. Pairs in `[RSX FPS]`
     (a long and a short frame in turn) would be a side effect, not the question.
+- The first course without the present thread, run (8 December 15:39, run58; pack J, N10 settings;
+  a cool start at skin 34.9 C, chip 37.1 C, and the player kept a FAN blowing on the phone throughout;
+  about 4:50, no fault). The player: "smoother", then "slightly smoother".
+  - Scored against what was written before it: on the course 13.2 fps on average (10 to 15), 77 ms a
+    frame, `[RSX gpu]` 50 ms a frame (36 to 77), the render side waiting for the GPU 50 ms a frame
+    (64%). So neither "GPU-bound" (80% or more) nor "CPU-bound" (under half): both, as expected, with
+    the GPU the larger part.
+  - Not comparable with run57 (6 to 9 fps) on the frame rate: the fan held the phone at level 2 to 3
+    with cores 0-5 at 76 to 91% of their clock (run57: level 4, 34 to 43%), and the present thread was
+    off. Which of the two gave the gain is not known; a run with the fan and the present thread on
+    would tell.
+  - The finding: where the render side waits. `[RSX wait]` puts it in `vk_eng_draw`, 53 to 71 ms a frame,
+    1.2 to 1.5 times a frame: the draw batch fills in the middle of the frame and is flushed with a
+    wait (`vk_eng_flush_at`: submit, wait for it and for the frame before). Only the present's flush
+    goes on without waiting (`vk_eng_flush_async`, "frames left on the GPU"). A batch holds 512 draws
+    (`VK_DRAW_BATCH_MAX`, capped at `VK_EB_MAX_SETS` 1024); the course's seven busiest passes alone
+    have about 540 draws a frame. So on the course every frame stops once for the GPU, and the CPU's
+    recording and the GPU's drawing take turns instead of overlapping.
+- The next run, written before it (8 December evening): run58's settings plus `VK_DRAW_BATCH_MAX=1024`
+  (settings file; no new build), the fan as in run58, a cool start, from the save onto the first course.
+  - If the mid-frame flush is the 512 limit: `vk_eng_draw` in `[RSX wait]` under 0.3 times a frame
+    (run58: 1.2 to 1.5) and its ms with it; the GPU wait moves to the present's flush (the frame before).
+    The frame then takes about the longer of the CPU's part and the GPU's, not their sum: at run58's
+    clocks about 50 ms instead of 77, so 17 fps or more on the course (run58 13.2), with `[RSX gpu]`
+    as before.
+  - If it is another limit (the 64 MB vertex ring, the 16 MB index ring): `vk_eng_draw` stays at 1x a
+    frame or more. Then the ring is next (a code change: a larger ring, or a mid-frame flush that does
+    not wait).
+  - Costs to watch: none expected (the pool and rings are already made at that size); a frame with
+    more than 1024 draws still flushes once.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

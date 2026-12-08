@@ -2,10 +2,6 @@
 # One name a line. CI fails on any failure that is not here, and says so when a test on
 # this list passes again.
 #
-# Fails at the pinned commit (e85647a) before any change of ours, so not ours:
-test_spu_context_registries
-test_spu_event_producers
-
 # Ours, and listed so that CI can go green while they are open. Each needs a fix in
 # patches/0001-*.patch, not an entry here, so take the name off this list with the fix.
 #
@@ -31,6 +27,11 @@ test_guest_call_completion
 # test_spu_dma_repeat asserts that a yield takes under 250 ms. It fails when the suite is
 # run many-at-a-time on a small machine and passes alone, so ci_tests.sh retries every
 # failure once on its own rather than treating it as known.
+#
+# test_spu_context_registries and test_spu_event_producers were on this list as failures of
+# the pinned commit. On the runner they pass: both had failed here only under the load of
+# the whole suite at once, and the retry-alone step clears them. Taken off, same as
+# test_spu_dma_repeat. If either fails again it is a real failure and should say so.
 #
 # Corrects the note that stood here on 8 December: these ten were recorded as failing only
 # on heat-and-sound-work and passing on main. The first CI run on main failed on them, so

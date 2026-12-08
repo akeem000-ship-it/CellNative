@@ -1262,6 +1262,30 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     a second. A guess, not yet read: if that wait can give up before the job is done, the character is
     drawn half skinned. Whether the pacer added to it (it puts the render thread to sleep after each
     flip) is the other question for the run's timeline.
+- The flip pacer's run, pulled (7 December 21:14, `runs6-12-07-run55`, pack I, the present thread,
+  `PS3RECOMP_FLIP_PACE=30`, `PS3RECOMP_RSX_SCALE=75`; a cool start at skin 30.8 C, 15 minutes, no fault):
+  - Scored against what was written before it:
+    - The pairs are gone. The tutorial window (150 s): 30 flip requests, 20 to 44 ms apart (median 34;
+      run46 24 43 24 83 20 81 ...). The render thread's waits for the GPU counter at 0x736ECC are gone
+      (12 ms in the second at 0x829E7C against 47 to 64 ms a wait). Held.
+    - On the screen over the whole run 87.9% of pictures held exactly 8 refreshes and 6.9% 9 or more
+      (run46 76% and 13%, run54 53% and 25%). The prediction (85% or more, under 8%) held.
+    - The pacer: 290 to 301 flips every 10 s, held to their slot in most; once hot 25 to 170 of 300
+      came after their slot and in the last minutes 263 to 294 flips (26 to 29 a second).
+    - The present thread dropped frames again (the walker stages more than the game flips); they are
+      not the game's frames, and the screen's holds are even, so they do not show. Not looked into.
+  - The player: smoother at first; then, hot, slow motion and jerky, and "barely holding the character
+    together". In the 150 s window the simulation thread (`FGGameSim`) spent 834 ms of the second
+    waiting on its condition variable (syscall 0x6B) for the render thread: it was not the one behind
+    then. The slow motion came later, with the cores held to 28 and 21% and up to 170 of 300 flips late.
+  - The job wait at 0x829E7C (`func_00829D94` -> `func_0082AF88`), read: it has a time limit, but it
+    acts only when a flag byte (sp+0x70 of the caller) is set, and the caller clears it before waiting;
+    so the wait does not give up early by the code read (`func_00A5CDC0`, given that byte's address,
+    was not read). The broken character is not explained.
+  - Heat: level 3 at 2:23 and never 4 in 15 minutes, the longest run of the day without it; skin peak
+    46.6 C; CPU mean 401%. With the 75% scale, the pacer and a cool start at once, which one did it is
+    not known.
+  - Saving: `SAVE complete` three times during play (not only at the start), the first run seen to.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

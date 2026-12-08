@@ -349,3 +349,38 @@ optimisation level, frame rate and resolution) and on pausing USB PD charging.
 | 2026-12-07 | pack H (the present thread) | SSX from the start into the tutorial; 2:50; on USB; started at chip 29.2 C, skin sensor 29.3 C | level 4 at 1:40; skin peak 50.5 C | 30 shown a second, up to 94 made; 53% held exactly 8 refreshes; CPU mean 362% | plain settings + `PS3RECOMP_RSX_PRESENT_THREAD=1`: 47% of frames made were dropped. Samples `2026-12-07-run54.csv` |
 | 2026-12-07 | pack I (the flip pacer) | SSX from the start into the tutorial; 15 min; on USB; started at skin 30.8 C | level 3 at 2:23, level 4 never; skin peak 46.6 C | 88% of pictures held exactly 8 refreshes; 26 to 30 flips a second; CPU mean 401% | `PS3RECOMP_RSX_PRESENT_THREAD=1`, `PS3RECOMP_FLIP_PACE=30`, `PS3RECOMP_RSX_SCALE=75`: no pairs; slow motion once hot. Samples `2026-12-07-run55.csv` |
 | 2026-12-08 | pack I, game mode performance | SSX from a save onto the first course (the Rockies); 3:20; on USB; started at skin 30.8 C | level 4 at about 2:05; skin peak 48.4 C, chip 69 C | 8 to 9 flips a second on the first course; sound 58 to 103 blocks | run55's settings; Samsung's game service had put the mode back to battery at the launch, set to performance again at 1:10: cores 28 to 97% at once, then held to 49 to 55%. Samples `2026-12-08-run56.csv` |
+
+---
+
+## Added 8 December: the chip, and the cooperation APIs
+
+`docs/heat-hardware.md` is a companion to this note: what the Snapdragon 8 Elite Gen 5 and
+Adreno 840 actually are, and what Android offers an app that wants to cooperate with the
+power and thermal system rather than be throttled by it. Two things in it bear on the items
+above and are not in this note:
+
+- **The hint session reports one total duration.** `native/android_entry.cpp` resolves and
+  uses `APerformanceHint_reportActualWorkDuration`. Android 15 added reporting the CPU and
+  GPU parts separately (`AWorkDuration` with `reportActualWorkDuration2`), which is what lets
+  the system move the budget between the cores and the GPU instead of throttling both. The
+  GPU number is already measured — `PS3RECOMP_VK_GPU_TIME` collects it and `[RSX gpu]` prints
+  it — and then discarded. `AWorkDuration` appears nowhere in this repository.
+- **`AThermal_getThermalHeadroom(mgr, 0)`** asks for the headroom now. The second argument is
+  a forecast in seconds. Item 9 above says to read the forecast and ease off before the
+  throttle; the code passes 0, so it learns it is too hot at the moment it is too hot, and
+  this phone reaches level 4 in 10 to 35 seconds.
+
+Also in that note, and not tried here: `getCpuHeadroom` and `getGpuHeadroom` (API 36) say
+which of the two to shed first rather than inferring it from `[cpu]` and `[RSX gpu]` by hand;
+`APerformanceHint_notifyWorkloadIncrease` warns the governor before a course load;
+`APerformanceHint_isFeatureSupported` reports what this phone supports, including
+`APERF_HINT_AUTO_CPU` and `APERF_HINT_AUTO_GPU`, in a few lines with no run needed.
+
+And one angle no item above reaches: **GPU memory bandwidth.** The Adreno 840 is tile-based
+with 18 MB of on-chip memory, where bandwidth is usually the largest power cost, and the words
+bandwidth, subpass, tile memory and store op appear nowhere in these notes. Samsung and
+Khronos measured 725 mA against 872 mA for the same frame drawn with subpasses rather than
+separate render passes. The pass count a frame can be read off logs already taken, since
+`[RSX gpu]` prints a line per pass. Item 8's swapchain change has a second justification
+there: the 1280x720 to 2448x1848 stretch is the largest single piece of bandwidth in the
+frame and exists only to scale.

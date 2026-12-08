@@ -1730,6 +1730,26 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - If they do not: the replay by milliseconds drifts (the menus load faster or slower, and a press
     lands on another screen). Then once with `CELLNATIVE_INPUT_CLOCK=frames` before saying the
     replay cannot carry an A/B.
+- Step 4, run (8 December 18:02 and 18:07; run65 = replay A from chip 31.6 C, skin 33.4 C; run66 =
+  replay B from 30.8 C, 32.8 C; the fan, nobody touching). Both counted as runs: the snapshot put
+  back, `replay finished at 238700 ms`, no take-over, `complete after 270s`, a clean exit.
+  - They do NOT agree, by the rule written before them: B reached the course 16 s after A (the
+    first `[RSX gpu]` line over 40 ms: line 73 against 57; the rule allowed 5 s). In B one load of
+    the menus ran slower (flips in its third 10 s 187 against about 230), a press of ✕ landed while
+    the game was still loading and was lost, and a later press moved it on. From then on every stick
+    input came 16 s early against the course. The three heaviest passes are the same ones (24, 25
+    and 17 into 840x438) but their draw counts differ by 30 to 60% at the same second of the course.
+    The GPU's mean a frame over the course agreed within 2 to 8%, by chance, not as the same run.
+  - Against the recording, A held for about 140 s by the owner's eye and the flips, then drifted
+    (the owner: "it drifted so now its stuck on a prompt", then it went on).
+  - So the replay by milliseconds cannot carry an A/B: the menus' loads move the course by seconds.
+    The one try left by the rule: `CELLNATIVE_INPUT_CLOCK=frames` (each input at the game's flip
+    count it had in the recording; a slow load then slows the replay with it). Run C, the same
+    settings with that line, from the same start. If C reaches the course within 5 s of the
+    recording's flip count for it and holds the line longer than A, a second frames run decides
+    the acceptance test. If not, the replay is not usable as built, and the way on is an anchor (the
+    replay waits for a scene, for example the first frame with a pass into 840x438, before its
+    course part starts), not more runs.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

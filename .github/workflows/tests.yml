@@ -53,7 +53,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang cmake ninja-build python3 libsdl2-dev \
-            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev
+            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-dev
 
       - name: ps3recomp at the pinned commit, with our patch
         run: tools/ci_fetch_ps3recomp.sh ps3recomp
@@ -65,6 +65,20 @@ jobs:
         run: |
           cmake -S ps3recomp -B hostvk -G Ninja -DCMAKE_BUILD_TYPE=Release \
                 -DPS3RECOMP_BUILD_TESTS=ON -DPS3RECOMP_RSX_VULKAN=ON
+
+          # test_vulkan_direct_present and test_vulkan_engine_paths exist only when
+          # CMakeLists.txt sets PS3RECOMP_SPIRV_TRANSLATION (glslang found, with the
+          # glslang::glslang and glslang::SPIRV targets: Ubuntu's glslang-dev) and SDL2
+          # is found (libsdl2-dev). Without them ninja says "unknown target", which does
+          # not say which package is missing — so say it here.
+          for t in test_vulkan_direct_present test_vulkan_engine_paths; do
+            ninja -C hostvk -t targets all 2>/dev/null | grep -q "^$t:" || {
+              echo "$t was not generated. The configure output above says why:"
+              echo "  'glslang not found'  -> glslang-dev is missing"
+              echo "  'SDL2 not found'     -> libsdl2-dev is missing"
+              exit 1
+            }
+          done
           ninja -C hostvk test_vulkan_backend_smoke test_vulkan_direct_present test_vulkan_engine_paths
 
       # The renderer's invariant: whichever way a frame is submitted, the pixels are the same.

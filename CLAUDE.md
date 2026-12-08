@@ -1686,6 +1686,22 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     two replays of one script from the same start temperature, with the same snapshot. If those two do
     not agree (the course's flips, `[RSX gpu]`'s pass list and its ms within the run-to-run spread),
     the replay does not carry an A/B and the log will say so here.
+- The unattended runs' first two steps, run (8 December 17:34 and 17:38, pack M, the owner watching):
+  - Step 1, self-exit (run62, `CELLNATIVE_RUN_SECONDS=60`, nobody touching the phone): the game
+    process was gone 61 s after it appeared; the log ends `[run] complete after 60s`, `exit(0)
+    requested on thread 'cn run guard'`, `exit handlers done; game closed with status 0`, then the
+    timeline file's last write. Complete, no crash. Held.
+  - Step 2, the hot abort (run63, `CELLNATIVE_ABORT_HEADROOM=0.56`, level 2 for 5 s, a 240 s
+    backstop): in the menus the headroom sat at 0.38 to 0.39 and nothing fired; once the owner played
+    onto the course it rose (0.41, 0.48, 0.54 at 15 s steps) and at 202 s the log says `[run] aborted
+    hot at 202s, level 0, headroom 0.57 (by the headroom limit)`, then the same clean exit. Held for
+    the headroom limit. The level limit did not fire (level 0 throughout): the same check, not run.
+  - Found in step 1: the renderer presents from 87 to 105 ms after the start (`[run] first frame`),
+    and the game's own flips begin about 20 s later, so a recording's time 0 was the process start,
+    not the game. Changed (pack N, compiled, NOT yet run): the runtime calls `ps3recomp_game_flip` at
+    each of the game's own flip requests (`gcm_flip_request` in `libs/video/cellGcmSys.c`, not the
+    walker's), and time 0 and the flip column of a `.pad` file count from the game's first flip. The
+    log says `[run] the game's first flip N ms after the start`.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

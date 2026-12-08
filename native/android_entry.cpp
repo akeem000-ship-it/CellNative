@@ -115,18 +115,19 @@ extern "C" void ps3recomp_touch_pad_set(unsigned buttons, unsigned lx, unsigned 
  * ends itself when the phone gets too hot. All off unless a setting asks for them:
  *   CELLNATIVE_INPUT_RECORD=<name>   write every pad change to CellNative/input/<name>.pad
  *   CELLNATIVE_INPUT_REPLAY=<name>   play that file back on port 0
- *   CELLNATIVE_INPUT_CLOCK=frames    replay by frame number instead of milliseconds
+ *   CELLNATIVE_INPUT_CLOCK=frames    replay by the game's flip count instead of milliseconds
  *   CELLNATIVE_RUN_SECONDS=<n>       end the game cleanly n s after the process started
  *   CELLNATIVE_ABORT_LEVEL=<n>, CELLNATIVE_ABORT_LEVEL_SECONDS=<s> (10), CELLNATIVE_ABORT_HEADROOM=<f>
  *   CELLNATIVE_SAVE_SNAPSHOT=<name>  start every run from the same save (see save_snapshot)
  * Only the on-screen controls pass through here: a Bluetooth pad or a keyboard is merged in
  * the runtime (cellPad.c) and is neither recorded nor overridden.
- * Time 0 of a recording is the first frame the renderer presents (it reports each one through
- * ps3recomp_vk_frame_work from the second on), so a replay lines up with the game, not with
- * how long the pack took to load. Each line also carries the frame number. */
+ * Time 0 of a recording is the game's first flip (the runtime reports each of the game's own
+ * flips through ps3recomp_game_flip), so a replay lines up with the game, not with how long the
+ * pack took to load: the renderer presents from 0.1 s after the start, long before the game's
+ * first frame (run62: its flips began about 20 s later). Each line also carries the flip count. */
 static struct timespec s_run_t0;                     /* process start (SDL_main) */
-static volatile long long s_first_frame_ns = 0;      /* CLOCK_MONOTONIC of the first frame */
-static volatile unsigned s_frames;                   /* frames presented so far */
+static volatile long long s_first_frame_ns = 0;      /* CLOCK_MONOTONIC of the game's first flip */
+static volatile unsigned s_frames;                   /* the game's flips so far */
 static pthread_mutex_t s_in_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE* s_rec;                                  /* recording, or NULL */
 static unsigned s_rec_last[5] = { 0, 128, 128, 128, 128 };
@@ -225,6 +226,18 @@ Java_org_cellnative_player_GameActivity_nativeSetPad(JNIEnv*, jclass, jint butto
     return JNI_TRUE;
 }
 
+/* Called by the runtime (cellGcmSys.c) at each of the game's own flip requests, on the game's
+ * thread; the walker's flips are not counted. */
+extern "C" __attribute__((visibility("default"))) void ps3recomp_game_flip(void)
+{
+    if (!s_first_frame_ns) {
+        s_first_frame_ns = mono_ns();
+        printf("[run] the game's first flip %lld ms after the start\n",
+               (s_first_frame_ns - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1000000LL);
+    }
+    __atomic_add_fetch(&s_frames, 1u, __ATOMIC_RELAXED);
+}
+
 struct PadEvent { long long t; unsigned v[5]; };
 
 static void* input_thread(void* arg)
@@ -255,7 +268,7 @@ static void* input_thread(void* arg)
                 memcpy(s_rep_state, rest, sizeof s_rep_state);
                 if (!s_person_held) pad_apply(s_rep_state);
                 s_rep_on = 0;
-                printf("[input] replay finished at %lld ms (frame %u)\n", ms_since_first_frame(), s_frames);
+                printf("[input] replay finished at %lld ms (flip %u)\n", ms_since_first_frame(), s_frames);
                 fflush(stdout);
             }
         }
@@ -292,7 +305,7 @@ static void start_input(const char* game_id)
         mkdir(dir.c_str(), 0770);
         FILE* f = fopen(path.c_str(), "w");
         if (!f) { printf("[input] cannot write %s: %s\n", path.c_str(), strerror(errno)); return; }
-        fprintf(f, "# cellnative pad 1\n# game %s\n# ms buttons lx ly rx ry frame\n", game_id);
+        fprintf(f, "# cellnative pad 1\n# game %s\n# ms buttons lx ly rx ry flip (from the game's first flip)\n", game_id);
         s_rec = f;
         printf("[input] recording the on-screen controls into %s\n", path.c_str());
     } else {
@@ -686,12 +699,6 @@ static void adpf_set_threads(const std::vector<int32_t>& tids)
 extern "C" __attribute__((visibility("default")))
 void ps3recomp_vk_frame_work(long long work_ns, long long target_ns)
 {
-    if (!s_first_frame_ns) {
-        s_first_frame_ns = mono_ns();
-        printf("[run] first frame %lld ms after the start\n",
-               (s_first_frame_ns - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1000000LL);
-    }
-    __atomic_add_fetch(&s_frames, 1u, __ATOMIC_RELAXED);
     /* Called on the thread that submits to the GPU and waits for it. That thread is not a
      * game thread by name, so it was left at normal priority below six busy SPU threads,
      * and every wake-up from a GPU wait queued behind them. Once: name it and put it above
@@ -1783,7 +1790,7 @@ static void* run_guard_thread(void*)
             snprintf(msg, sizeof msg, "[run] aborted hot at %llds, level %d, headroom %.2f (by the %s limit)",
                      el, lv, hr, why);
         } else if (run_s > 0 && el >= run_s) {
-            snprintf(msg, sizeof msg, "[run] complete after %llds (frames %u)", el, s_frames);
+            snprintf(msg, sizeof msg, "[run] complete after %llds (the game flipped %u times)", el, s_frames);
         } else continue;
         input_finish();
         printf("%s\n", msg);

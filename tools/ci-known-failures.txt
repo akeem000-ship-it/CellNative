@@ -6,25 +6,21 @@
 test_spu_context_registries
 test_spu_event_producers
 
-# Ours, and listed so that CI can go green while they are open. Each needs a fix in
-# patches/0001-*.patch, not an entry here, so take the name off this list with the fix.
+# Ours, fixed on heat-and-sound-work on 8 December, so off this list there (CI fails if
+# they fail again). On main they stay listed until the branch is merged:
 #
-# The nine below do not link (names taken from the first CI run on main, run 48101090266): ppu_fs.cpp's ppu_fs_count_read calls ps3_ms_now(), which our
-# patch added, and which is defined in libs/video/cellGcmSys.c — not among the sources these
-# fixtures compile. The patch already carries a `ps3_ms_now(void) { return 0; }` stub for
-# test_spu_dispatch_cache_miss.c and test_spu_module_claim.c; these fixtures need the same.
-test_ppu_fs_allocate_area
-test_ppu_fs_errors
-test_ppu_fs_imports
-test_ppu_fs_large_file
-test_ppu_fs_rw_switch
-test_ppu_fs_unlink
-test_ppu_fs_with_offset
-test_ppu_fs_write_retry
-test_ppu_fs_aio
-
-# Does not compile: the fixture does not declare ppu_cb_thread_pointer.
-test_guest_call_completion
+# - the nine test_ppu_fs_* did not link: ppu_fs.cpp's ppu_fs_count_read called
+#   ps3_ms_now(), which lives in libs/video/cellGcmSys.c, not among the sources these
+#   fixtures compile. ppu_fs.cpp now times its [fs-reads] window with its own
+#   steady_clock (fs_ms_now).
+# - test_guest_call_completion did not compile: the guest-call body it lifts out of
+#   ppu_loader.cpp now calls ppu_cb_thread_pointer, which the fixture did not stub. The
+#   fixture now stubs it to return PPU_TLS_TP, the r13 its assertions expect.
+#
+# Checked on the PC with the NDK's clang (aarch64 Android): eight of the nine ppu_fs fixtures
+# and the guest-call fixture build and link with the fix, and the unlink and guest-call ones
+# fail without it with the errors CI reported. test_ppu_fs_write_retry skips itself on
+# Windows, so it was not built here. None of them has RUN here: CI on arm64 is the first run.
 
 # Not on the list, on purpose:
 #

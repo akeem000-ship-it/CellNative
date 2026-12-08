@@ -1401,6 +1401,15 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - Compiled into the build tree the same morning (`ninja`, 365 steps: the SPU kernel and the 354 job
     programs, which include the scan header, and the five changed runtime files; linked `libmain.so`;
     no new warning). The next pack (J) is pack I plus these fixes and needs only to be written and sent.
+- CI's ten failures of ours, fixed (8 December, at the desk; `main` brought an arm64 CI with a
+  known-failure list naming them): nine `test_ppu_fs_*` fixtures did not link because
+  `ppu_fs.cpp`'s `[fs-reads]` counter called the renderer's `ps3_ms_now()`, and
+  `test_guest_call_completion` did not compile because its lifted guest-call body now calls
+  `ppu_cb_thread_pointer`. `ppu_fs.cpp` now has its own `fs_ms_now` (steady_clock, the same
+  monotonic clock); the fixture stubs the call to return `PPU_TLS_TP`. Both in the patch, both trees.
+  Built and linked here with the NDK's clang (the old files fail with CI's errors); not run here,
+  CI on this branch's push is the first run. The ten are off `tools/ci-known-failures.txt` on this
+  branch. `ppu_fs.cpp` is compiled into the build tree (pack J has it; no new warning).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

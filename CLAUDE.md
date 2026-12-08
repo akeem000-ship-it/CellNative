@@ -1213,6 +1213,38 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     of those staged would make this not the fix as it stands (then the cap belongs at the game's flip).
   - What would show the cause is elsewhere: the pairs and the long waits unchanged.
   - Failure: a black or frozen picture, a `[crash]`, a hang at a present.
+- The present thread's run (7 December 20:49, `runs6-12-07-run54`, pack H, a cool start at skin
+  29.3 C, 2:50, no fault). The player: "seems smoother at first".
+  - The walker no longer waits, and the game is then held by nothing: it made 122 to 471 frames in
+    each 5 s report (staged), 150 were shown and up to 322 dropped; 8,030 staged, 4,242 shown, 3,785
+    dropped in all. The prediction (dropped under 10%) failed by far.
+  - The screen: 53% of pictures held exactly 8 refreshes and 25% 9 or more (run46 76% and 13%). An
+    uneven number of frames dropped each second is a judder of its own. `[RSX FPS]` is not written in
+    this mode (it times the present call), so the per-second worst frame is not known; the timeline's
+    second window was not reached.
+  - Heat: level 4 at 1:40 from the coolest start of the day, skin peak 50.5 C, CPU mean 362%: making
+    twice the frames did not show as more heat in this one run, but the start was 4 to 5 C cooler.
+  - So the cap is in the wrong place either way: on the walker it pairs the frames, at the show it
+    drops them. It belongs at the game's flip request.
+- The flip pacer (7 December evening, in pack I, NOT yet run): `PS3RECOMP_FLIP_PACE=<fps>` (settings
+  file; off when unset). `gcm_flip_pace` in `libs/video/cellGcmSys.c` (in the patch), called at the end
+  of `gcm_flip_request` on the game's own thread: after the flip is queued the thread sleeps until the
+  next slot of an even clock (the same grid as the frame cap; after a stall of more than a slot the
+  clock starts again from now). All callers of `gcm_flip_request` are the game's flip calls, never the
+  walker. Every 10 s `[flip-pace]` gives flips, how many were held and for how long, how many came
+  after their slot. Compiled with the build's flags and linked; nothing else checked without a run.
+- Its run, written before it: pack I, run54's settings (the present thread) plus
+  `PS3RECOMP_FLIP_PACE=30`. Cool start, straight to the tutorial, the second window at 150 s.
+  - In the log: the `[flip-pace]` line at the start, then about 300 flips every 10 s; the present
+    thread's dropped count under 5% of staged (run54: 47%).
+  - The screen: 85% or more of pictures held exactly 8 refreshes (run46 76%, run54 53%), 9 or more
+    under 8% (13%, 25%).
+  - The timeline: flip requests 30 to 37 ms apart, no pairs (run46: 20 then 65 to 80).
+  - Where the game cannot make 30 (a frame of its own work over 33 ms), the pacer does nothing and
+    counts it "after its slot"; the frame rate there is as before.
+  - Heat and sound: as run46; nothing here changes the work done.
+  - What would show it wrong: pairs still in the timeline, or pictures held unevenly although the
+    flips are even (then the uneven part is between the walker and the screen).
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

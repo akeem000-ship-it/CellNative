@@ -11753,3 +11753,72 @@ index 0000000..52f21b0
 +           cases, candidates, fails);
 +    return fails ? 1 : 0;
 +}
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 4929d89..678fbc2 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -3518,6 +3518,56 @@ u32 cellGcm_display_buffer_count(void)
+     return n;
+ }
+ 
++/* Flip pacing (PS3RECOMP_FLIP_PACE=<fps>, 0 or unset: off). Holds the game's own thread at its
++ * flip request, after the flip is queued, until the next slot on an even clock, so the game makes
++ * its frames at an even pace. The frame cap in the Vulkan backend (PS3RECOMP_FPS_CAP) sleeps at the
++ * present instead; without the present thread that is on the thread that walks the command stream,
++ * which then applies no label the game polls, and a game that keeps two frames ahead of the GPU
++ * (SSX: its render thread waits at 0x736ECC) is held for two slots and let through for two frames
++ * at once. With the present thread the game is not held at all and the extra frames are dropped.
++ * Pacing at the flip has neither fault. After a stall of more than a slot the clock starts again
++ * from now instead of rushing to catch up. Every 10 s: `[flip-pace]` flips, how many slept and how
++ * long on average, how many came after their slot. */
++static void gcm_flip_pace(void)
++{
++#if defined(_WIN32)
++    return;
++#else
++    static double s_interval = -1.0, s_next = 0.0;
++    static unsigned long s_n, s_slept, s_late;
++    static double s_sleep_s, s_said;
++    if (s_interval < 0.0) {
++        const char* e = getenv("PS3RECOMP_FLIP_PACE");
++        const double fps = e ? atof(e) : 0.0;
++        s_interval = fps >= 1.0 ? 1.0 / fps : 0.0;
++        if (s_interval > 0.0)
++            fprintf(stderr, "[flip-pace] the game's flips held to %.1f a second, at its flip request (PS3RECOMP_FLIP_PACE)\n", fps);
++    }
++    if (s_interval <= 0.0) return;
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    double now = (double)ts.tv_sec + ts.tv_nsec * 1e-9;
++    s_n++;
++    if (s_next > now) {
++        const double d = s_next - now;
++        struct timespec w = { (time_t)d, (long)((d - (double)(time_t)d) * 1e9) };
++        while (nanosleep(&w, &w) != 0) { }
++        s_slept++;
++        s_sleep_s += d;
++        now = s_next;
++    } else if (s_next > 0.0) {
++        s_late++;
++    }
++    s_next = (s_next > 0.0 && now - s_next < s_interval) ? s_next + s_interval : now + s_interval;
++    if (s_said == 0.0) s_said = now;
++    if (now - s_said >= 10.0) {
++        fprintf(stderr, "[flip-pace] %.0f s: %lu flips, %lu held (%.1f ms on average), %lu after their slot\n",
++                now - s_said, s_n, s_slept, s_slept ? 1000.0 * s_sleep_s / s_slept : 0.0, s_late);
++        s_n = s_slept = s_late = 0; s_sleep_s = 0.0; s_said = now;
++    }
++#endif
++}
++
+ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+ {
+     /* GCM_FLIPCOUNT=1: every flip, with a timestamp. FLIP_DBG caps at 20 lines,
+@@ -3603,6 +3653,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+     if (s_flip_handler_opd && g_ps3_guest_caller && !gcm_flipcb_on_tick_only())
+         g_ps3_guest_caller(s_flip_handler_opd, 0, 0, 0, 0, 0, 0, 0, 0);  /* head 0 = primary display */
+ 
++    gcm_flip_pace();
+     return CELL_OK;
+ }
+ 

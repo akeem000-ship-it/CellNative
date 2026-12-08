@@ -1199,6 +1199,20 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     (`libs/video/rsx_present_thread.h`). The walker only stages a copy of the flipped picture and
     goes on; a thread of its own acquires, presents and does the cap's sleep. With all staging slots
     full it drops the oldest unshown frame (counted), never waits.
+- The present thread's run, written before it (7 December evening): pack H, the plain settings plus
+  `PS3RECOMP_RSX_PRESENT_THREAD=1`. Cool start, straight to the tutorial, the timeline's second window
+  at 150 s. Compared with run46 (and run52).
+  - In the log: the present thread starting (a `[rsx present-thread]` line), no `unsupported`, and its
+    counts of frames staged, presented and dropped.
+  - If the cap on the walker is the cause: in the tutorial window the flip requests 25 to 45 ms apart
+    instead of the pairs (20 then 65 to 80), the render thread's waits at 0x736ECC under 20 ms, and the
+    RSX walking during them; per second, a frame over 50 ms in under a third of the seconds (run46
+    185 of 279), and 85% or more of the pictures held exactly 8 refreshes (run46 76%).
+  - The cost to watch: the game may now run faster than 30 and the extra frames are dropped (a dropped
+    frame is a judder of its own); more frames made would also mean more heat. Dropped frames over 10%
+    of those staged would make this not the fix as it stands (then the cap belongs at the game's flip).
+  - What would show the cause is elsewhere: the pairs and the long waits unchanged.
+  - Failure: a black or frozen picture, a `[crash]`, a hang at a present.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

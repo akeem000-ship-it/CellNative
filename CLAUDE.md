@@ -1750,6 +1750,28 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     the acceptance test. If not, the replay is not usable as built, and the way on is an anchor (the
     replay waits for a scene, for example the first frame with a pass into 840x438, before its
     course part starts), not more runs.
+- Replay C, by flips (8 December 18:15, run67, `CELLNATIVE_INPUT_CLOCK=frames`, chip 28.5 C, skin
+  30.4 C; counted as a run: `replay finished at 206595 ms (flip 3886)`, no take-over, a clean exit).
+  It did not reach the course in step either: the menus' 3D background ran longer, the load before
+  the course (`[RSX gpu]` at 0.4 ms) came at about line 61 and lasted 15 s (the recording: 8 lines),
+  and the course's first heavy line came at about line 95 against 57 in the recording and in A. The
+  flips do not track a load: the game flips through a loading screen at about the same rate however
+  long the load takes, so a press timed by flips lands as early as one timed by milliseconds.
+  - So step 4 fails in both clocks: the replay as built cannot carry an A/B, and is not used for one.
+    What it showed works: the snapshot (the same save each time), the self-exit, the abort, the
+    recording, a replay that is never touched, and a course part that holds the line for about 80 s
+    when it starts in step (A).
+  - What would make it usable, not built: an anchor. The menu part is not a timed script but "press
+    ✕ every 2 s until the course has begun" (SSX's path to the first course is eight presses of ✕
+    on the defaults), and the course part of the recording is replayed from the moment the course
+    begins in this run, not from the game's first flip. The course's beginning would be read where
+    the renderer already knows it (the first second with a pass into the scene's size over a set
+    GPU time, as `[RSX gpu]` reports it). That is game-specific and a heuristic; it is worth building
+    only if an A/B needs it.
+  - For the flat pixel program, a simpler way needs no replay: switch the flat program on and off
+    every 20 s within one run on the course (A, B, A, B), so both halves see the same stretch of
+    play and the same heat, and compare each B second with the A seconds beside it. It needs the
+    renderer to keep both pipelines for a program and choose at the draw. Not built.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

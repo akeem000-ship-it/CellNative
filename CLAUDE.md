@@ -1017,6 +1017,25 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   this phone)`. Why: run45, run46, run47, run49 held 28 to 30 fps in the tutorial at most clock
   levels, against 11 to 25 without it (run44); the player found the gameplay "much smoother".
   It costs nothing measured in the sound, and does not help the heat.
+- The heat reading, written before it runs (7 December evening): run48's settings again (SPU
+  kernels on cores 0-1, the rest on 4-7, so cores 2-3 have no game thread), now with the per-core
+  columns of `tools/heat.py` and a sampler (`idle_sampler.sh` in the session's scratchpad) that
+  every 5 s records each core's deep-idle counters (`cpuidle/state1`: usage, above, below,
+  rejected) and which threads were running on cores 2 and 3. A reading, not a fix.
+  - Read on the phone before it: cores 0-5 have one deeper state, named `medium-cluster0`
+    (latency 222 us, residency 560 us); cores 6-7 `large-cluster1` (302, 686). None is disabled,
+    and the cores' own latency limit (`pm_qos_resume_latency_us`) is 0, no limit.
+  - What each answer looks like:
+    1. The state is the whole group's (one busy core keeps the other five out): cores 2-3 show
+       idle (WFI) time but almost no deep time, and their `rejected` or `above` counts climb with
+       the idle visits. Then no placement inside 0-5 can give a core its deeper state while the
+       kernels run, and the heat question is how busy the group is, not where.
+    2. Other threads of the phone keep cores 2-3 awake: the sampler shows them running there
+       often (system_server, audio, the compositor), and cores 2-3 are busy far more than idle.
+    3. A wake-up latency request from outside the cores' own limit (game mode, the hint
+       session): cores 2-3 idle in WFI with `usage` of state1 near 0 and `rejected` near 0
+       (the governor never asks for it). Then `CELLNATIVE_ADPF=0` is the next run.
+  - My expectation: 1. The state's name says cluster.
 - Compiling while the phone is away (6 December): `ninja` run in
   `work\BLUS30849\build-android` (the installed `tools\ninja\ninja.exe`) compiles the
   runtime files that changed and links `libmain.so` with the flags the tree was

@@ -1884,6 +1884,26 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     base, and the h registers at half precision in 20 s windows against it
     (`PS3RECOMP_VK_TOGGLE_PS=half`), with screenshots in both kinds of window for the owner to
     compare. Making plain registers the default is the owner's call, after they have seen the picture.
+- Half registers, built (8 December evening, pack Q = pack P + this, NOT yet run).
+  `PS3RECOMP_VK_PLAIN_REGS=half` (every program) or `PS3RECOMP_VK_TOGGLE_PS=half` (the "on" windows)
+  declares the h registers `min16float4` in the plain-register rewrite; glslang marks what they hold
+  and what writes them `RelaxedPrecision`, which the driver may run at 16 bits. On the RSX the h file
+  is fp16, so its values were rounded to fp16 there too; the r registers stay 32-bit. With
+  `PS3RECOMP_VK_PLAIN_REGS=1` set as well, the windows compare half against plain. Checked without the
+  game: run on the phone over the 238 dumped programs, each is the plain rewrite with only the h
+  declarations changed, all compile with the SDK's `glslangValidator`, 155 carry `RelaxedPrecision`
+  (the rest use no h register). ninja built it, no warning.
+  - The run, written before it: unattended as run70, N11b + `PS3RECOMP_VK_PLAIN_REGS=1` +
+    `PS3RECOMP_VK_FLAT_PS_TOGGLE=20` + `PS3RECOMP_VK_TOGGLE_PS=half`, screenshots every 10 s from 60 s
+    (kept on the PC with the run, for the owner to compare windows).
+  - What it can give is small now: run68's flat windows (10.7 ms) are the floor with no shading at
+    all, and plain registers are at 13.8, so all the shading left is about 3 ms a frame. Expected:
+    half windows 0.5 to 2 ms under the plain ones, the frame rate the same (the frame is held by the
+    CPU side at about 26 fps).
+  - The "off" windows of this run are the first run with plain registers everywhere: the course's
+    GPU about 14 ms a frame in them, as run70's plain windows, and its frame rate about 26 fps cool.
+  - What would show half wrong: banding, blotches or flicker that comes and goes with the windows
+    in the screenshots; a `fragment translation failed` line.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

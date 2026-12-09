@@ -943,10 +943,10 @@ index 5b3d235..4bd7351 100644
 +
  #endif /* PS3RECOMP_RSX_DRAW_ENGINE_H */
 diff --git a/libs/video/rsx_vertex_compact.c b/libs/video/rsx_vertex_compact.c
-index 0695bb9..853d1e2 100644
+index 0695bb9..a2a0110 100644
 --- a/libs/video/rsx_vertex_compact.c
 +++ b/libs/video/rsx_vertex_compact.c
-@@ -434,6 +434,67 @@ int rsx_vertex_remap_build(
+@@ -434,6 +434,86 @@ int rsx_vertex_remap_build(
  
      if (count > UINT_MAX / 2u)
          return 0;
@@ -968,6 +968,25 @@ index 0695bb9..853d1e2 100644
 +            same_base &= refs[i].base_index == base;
 +        }
 +        const u64 span = (u64)hi - lo + 1u;
++        /* A range at most half as wide as the draw's references (a mesh indexes each of its
++         * vertices several times): the range itself is the vertex list, in id order, and each
++         * reference maps to (id - lowest id). Every reference still lands on the same vertex;
++         * ids in the range that no reference uses are converted too, fewer than half as many
++         * as there are references. No table and no scattered reads (the table below costs two
++         * cache misses a reference: 13% of the renderer thread on SSX's first course). The
++         * range is always narrower than the references, so the engine still draws through
++         * the index buffer (refs_remapped), as it must: the vertex list is in a new order. */
++        if (same_base && span * 2u <= count) {
++            u32* const occ = remap->occurrence_to_unique;
++            for (u32 occurrence = 0; occurrence < count; occurrence++)
++                occ[occurrence] = refs[occurrence].vertex_id - lo;
++            for (u32 k = 0; k < (u32)span; k++) {
++                refs[k].vertex_id = lo + k;
++                refs[k].base_index = base;
++            }
++            *unique_count = (u32)span;
++            return 1;
++        }
 +        if (same_base && span <= (u64)count * 4u + 1024u && span <= (1u << 24)) {
 +            int ready = 1;
 +            if (span > remap->dense_capacity) {
@@ -1014,7 +1033,7 @@ index 0695bb9..853d1e2 100644
      u32 slot_capacity = 16u;
      const u32 required_slots = count * 2u;
      while (slot_capacity < required_slots) {
-@@ -501,6 +562,8 @@ void rsx_vertex_remap_destroy(rsx_vertex_remap* remap)
+@@ -501,6 +581,8 @@ void rsx_vertex_remap_destroy(rsx_vertex_remap* remap)
          return;
      free(remap->occurrence_to_unique);
      free(remap->slots);

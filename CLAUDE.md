@@ -1926,9 +1926,12 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   on the course. A measurement, not a change to the game; written before it: the library time is
   mostly memory copies (`memcpy`) of converted vertices into the upload ring and of the game's vertex
   and index data, called from the engine's draw path.
+- CORRECTED the same evening: run74's profile below was NOT on the course. The replay had drifted and the
+  game was in the menus at 113 s (GPU 5 ms a frame, then 0.3). Its figures are the menus'. The course's
+  profile is run75's, further down.
 - The renderer thread's profile (8 December 20:17, run74: unattended, the replay of `course1`, N11b with
-  plain registers by default; `simpleperf record --app org.cellnative.app -t <rsx render> -g`, 20 s on the
-  course from 113 s, 9,756 samples; the shell may only profile the app by its name, `-t` alone was
+  plain registers by default; `simpleperf record --app org.cellnative.app -t <rsx render> -g`, 20 s from
+  113 s, meant for the course but in the menus, 9,756 samples; the shell may only profile the app by its name, `-t` alone was
   refused in run73). Share of the thread's own CPU time:
   - Handling the game's draws (`sink_end`, inclusive) 54%: removing repeated vertices
     (`rsx_vertex_remap_build`) 13.3%, the texture checks (`sink_bind_textures` 13.3%, of it the full
@@ -1957,6 +1960,34 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     `eng_texture_content_hash` under 3% (7.7); the thread's share of a core on the course (`[cpu]`
     `rsx render`) about a tenth lower; the course's frame rate a little higher, which one run's
     spread may hide (the replay drifts, so seconds do not line up between runs).
+- Pack S's profile run (8 December 20:25, run75; unattended, the same settings; the profile from 111 s,
+  on the course this time: GPU 14 to 16 ms a frame, about 200 draws a pass; 52,855 samples, no fault).
+  The first profile of the renderer thread on the course, so there is no older one to score pack S's two
+  changes against; the predictions for them are NOT scored. Its own time:
+  - `rsx_vertex_fetch_many` 16.2% (22% with what it calls), `rsx_vertex_remap_build` 12.8%,
+    `cellGcm_rsx_process_fifo` 7.4%, `memmove` 6.3%, `rsx_fp_structural_hash` 4.8% (the pixel program
+    hashed at every draw, in `eng_pipeline_get`, 11.9% with what it calls), `vk_eng_surface_view` 4.2%,
+    the texture hashes 3.9% together. Including what they call: `sink_end` (a draw) 83%,
+    `vk_eng_draw` 16%, the present only 3.2% (30% in the menus).
+  - The de-duplication's samples are about 90% in the new table path: the course's draws take it, and
+    what it costs is two scattered reads a reference (the table and the hash table alike).
+  - Threads on the course: `rsx render` 59 to 72% of a core and the game's `LoopRender` 53 to 79%,
+    neither at 100%, with the cores held to 34 to 43% of their clock at heat level 2.
+- The range path (pack T = pack S + this, NOT yet run): in `rsx_vertex_remap_build`, a draw whose
+  references share a base index and span a range of ids at most half as wide as their number takes the
+  range itself as its vertex list (id order) and maps each reference to (id - lowest id): no table and no
+  scattered reads. Unused ids inside the range are converted too (fewer than half the references). The
+  range is always narrower than the references, so the engine still draws through the index buffer, as
+  it must (the list is in a new order); a range as wide as the draw would have been drawn without one.
+  - Checked on the phone, outside the game: 40,000 random draws (including reversed ranges as wide as the
+    draw), every reference lands on its own vertex, a draw that did not shrink keeps its order, never more
+    vertices than references; a copy with one deliberate error fails 3,531 times. A draw of 30,000
+    references over 9,000 vertices: 171 us before pack S, 17 us now (9,000 vertices against 8,671).
+  - The run, written before it: unattended, the same settings, the profile started only once the log
+    shows the course (`[RSX gpu]` 10 ms or more, from 60 s). Predicted: `rsx_vertex_remap_build` under 3%
+    of the thread (12.8%); `rsx_vertex_fetch_many` about as before or a few points up (the extra
+    vertices); `rsx render` on the course a few points of a core lower. The course's frame rate cannot
+    be compared from one replay run to another.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

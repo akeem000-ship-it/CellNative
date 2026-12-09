@@ -2879,6 +2879,36 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - So the park removes the PPU's spin and the longest idle stretches, and the sound does not move by a measurable amount,
     like every other cost on the chain's path removed so far. The park stays on (the default; `PPU_RESV_PARK=0` spins):
     it gives the same result for a tenth less of the job threads' CPU.
+- Where a block's time goes once the spin is gone (run107's park window at 150 s, at the desk; `snd_gapfree.py`,
+  `snd_gapend.py` in the scratchpad):
+  - A block takes 16.8 ms of real time (238 blocks in 4 s); a sound job runs in 7.0 ms of it (1.4 at a time). Of the
+    9.8 ms with no sound job running, 8.5 ms have three or more of the six kernels free, 0.1 ms none. So the chain does
+    not wait for SPU capacity: it waits for its next job to be queued.
+  - Gaps of 150 us or more between sound jobs: 7.7 ms a block, 5.5 ms of it in gaps that end with a `spumixer`, 1.7 with a
+    `spusubmix`.
+  - The job threads hand those out: 45% of `spumixer` starts and 50% of `spusubmix` starts come 25 to 75 us after a job
+    thread is woken by a post (histogram of job start minus the last such wake), none soon after a timed-out wait. The
+    PPU round trip in this window: 105 us median, 166 at 75%, 415 at 90% (job 23, event to proxy 11, to its post 3, to a
+    job thread running 15, to the next job's start 43, medians).
+  - The Audio Job Thread's 1 ms timeouts come last before many gaps' ends, but job starts are spread evenly after them
+    (3 to 4% in each 50 us step, for every kind of job): coincidence, it times out a thousand times a second. It is not in
+    the chain.
+  - A third of the time between job starts (2,438 gaps, 522 us each on average) has no event to the proxy in it, so no
+    PPU round trip: the next job is released some other way (kernel to kernel, or queued by a PPU thread on its own). Not
+    yet split further.
+- Profile-guided optimisation, written before it (9 December morning; never used for SSX): the converter's
+  `--counting-build` compiles every file of the pack (the PPU code, the 354 job programs, the job kernel and the runtime)
+  with `-fprofile-generate`; a play writes `profiles/BLUS30849.profraw` on the phone, and the next convert with the phone
+  on USB fetches it and compiles everything with `-fprofile-use`. Two full rebuilds. Steps: pack PGO-count (Z14 counting),
+  run108 = the replay of `course1` on it with no timeline or trace (the counts are the product; its own figures are not
+  compared), then pack PGO (Z14 with the counts), run109 = N34B with simpleperf on spu1, compared with run105 (Z12, the
+  same profile) in CPU cycles a job, which do not move with the clock.
+  - Predicted: cycles a sound job 10 to 20% under run105's 115 thousand; the job kernel's `spu_func_0003F8C8` and the
+    runtime's own functions in an SPU thread's profile (`spu_lookup`, `spu_module_claim`, `spu_wrch`, the drain) lower
+    by about as much; the round trip's median (`ftrace_hops.py`) 5 to 15% shorter than run107's park window (105 us);
+    sound on the course (sounding seconds) 5 to 15% over run107's 80 to 84, which one run's spread may hide.
+  - What would show it wrong or harmful: cycles a job unchanged (the counts did not reach the code, or the layout does
+    not matter here); a crash or a hang; a pack that will not install (size).
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

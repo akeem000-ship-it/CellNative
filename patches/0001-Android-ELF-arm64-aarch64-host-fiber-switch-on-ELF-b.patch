@@ -11952,7 +11952,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
      sys_timer_info* t = &g_sys_timers[slot];
      memset(t, 0, sizeof(*t));
 diff --git a/include/ps3emu/ps3_ftrace.h b/include/ps3emu/ps3_ftrace.h
-index b975293..4080a1d 100644
+index b975293..06ce8a3 100644
 --- a/include/ps3emu/ps3_ftrace.h
 +++ b/include/ps3emu/ps3_ftrace.h
 @@ -22,6 +22,9 @@
@@ -12002,7 +12002,21 @@ index b975293..4080a1d 100644
      ps3_ft_rec* buf;
      char path[1024];
      struct { uint64_t t0, t1; uint32_t lr, n; } us[PS3_FT_TIDS];   /* usleep run being merged */
-@@ -130,6 +156,19 @@ static inline void ps3_ft_dump(void)
+@@ -118,8 +144,11 @@ static inline void ps3_ft_dump(void)
+     if (n > s->cap) n = s->cap;
+     FILE* f = fopen(s->path, "w");
+     if (!f) { fprintf(stderr, "[ftrace] cannot write %s\n", s->path); return; }
+-    fprintf(f, "# ps3_ftrace start_us=%.3f end_us=%.3f spans=%u dropped=%u\n",
+-            (double)(s->start - s->base) / 1e3, (double)(s->end - s->base) / 1e3, n, s->dropped);
++    /* base_ns: CLOCK_MONOTONIC at the timeline's zero, so other records of the same clock (simpleperf
++     * --clockid monotonic) can be put beside it. */
++    fprintf(f, "# ps3_ftrace start_us=%.3f end_us=%.3f spans=%u dropped=%u base_ns=%llu\n",
++            (double)(s->start - s->base) / 1e3, (double)(s->end - s->base) / 1e3, n, s->dropped,
++            (unsigned long long)s->base);
+     for (uint32_t t = 0; t < PS3_FT_TIDS; t++)
+         if (s->names[t][0]) fprintf(f, "T %u %s\n", t, s->names[t]);
+     for (uint32_t i = 0; i < n; i++) {
+@@ -130,6 +159,19 @@ static inline void ps3_ft_dump(void)
      }
      fclose(f);
      fprintf(stderr, "[ftrace] wrote %u spans (%u dropped) to %s\n", n, s->dropped, s->path);
@@ -12022,7 +12036,7 @@ index b975293..4080a1d 100644
  }
  
  static inline void ps3_ft_dump_atexit(void) { ps3_ft_dump(); }
-@@ -157,6 +196,8 @@ static inline int ps3_ft_init(void)
+@@ -157,6 +199,8 @@ static inline int ps3_ft_init(void)
              s->merge = (g ? strtoull(g, 0, 10) : 300ull) * 1000ull;
              const char* c = getenv("PS3_FTRACE_CAP");
              s->cap = c ? (uint32_t)strtoul(c, 0, 10) : 4u << 20;

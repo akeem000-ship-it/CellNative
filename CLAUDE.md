@@ -2440,6 +2440,22 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     the reservation walk: a cost on the chain's path removed, the course's sound unmoved. The large swings between
     windows say the course's sound follows what the scene asks (jobs a block, the game's own jobs on the same
     kernels) more than any of the hand-off costs measured so far.
+- Where the course's sound waits now (run97's 150 s window, at the desk): the hand-out threads are idle most of the
+  second (each job thread 68 to 70% in its semaphore wait, in `cond_wait` at 0x82E150 only 32 to 54 ms), and of the
+  229 waits of 500 us or more between sound jobs 133 end with a `spumixer`. Read one by one, such a wait is a serial run of
+  about 20 tiny modifier jobs on one kernel (`GreaterThanModifier`, `ScaleVector3Modifier`, ..., `lookatmodifier_exec`),
+  15 to 60 us apart, released kernel to kernel with no PPU thread, then the hand-off of the mixer. So the chain's
+  length is set by what one tiny job costs on a kernel, which is the "cost per job" itself. run85's MFC timeline: a
+  modifier's cycle 33 to 48 us at the median, 7% of it inside the 7 MFC commands, the rest the kernel's and the
+  job's code between them (from the job's start to its first command 12 to 20 us, from the GET of the next program's
+  code to the next job's start 9 to 19 us).
+- Measuring that rest (pack Z6 = pack Z5 + this, NOT yet run): the timeline file's first line now carries
+  `base_ns` (`CLOCK_MONOTONIC` at its zero; `include/ps3emu/ps3_ftrace.h`, in the patch), and simpleperf stamps its
+  samples with the same clock, so the profile of one SPU thread can be split by the job each sample fell in. The
+  run: unattended, N33 (the plain course settings with two 4 s timeline windows at 130 and 150 s), simpleperf with
+  call chains on `spu1` from 127 s for 28 s. Expected: in modifier cycles most samples in the runtime (lookups
+  between lifted blocks, the drain, channel handling) rather than in the job's or the kernel's own lifted code; if
+  the lifted code itself dominates, the next step is the lifter's output for those functions.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

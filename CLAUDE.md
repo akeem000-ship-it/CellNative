@@ -2184,6 +2184,18 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   number is the directory under `work\BLUS30849\spu_modules`, m025 = `spusend`). Before, 354 programs'
   functions at one address were one name, and `spu_func_00001150` (11 to 15% of all samples) could be any
   of 30 programs. `prof_short` in `native/android_entry.cpp`; in pack X2.
+- Run85 (8 December 23:20, pack X2, unattended, `PS3_FTRACE_MFC=1`, both timeline windows on the course at
+  120 and 180 s; 270 s, no fault). What a kernel does in a modifier job's cycle (from one job's start to the
+  next on the same kernel, with no sleep in between; 3,510 such cycles in the 120 s window,
+  `ftrace_jobcycle.py` in the scratchpad): median 42.6 us (33 to 48 by modifier), of it
+  - inside the MFC commands (the runtime's handling of the 7 transfers a job: its inputs, a put of its
+    output, the next program's code) 7%, about 0.3 to 0.5 us a command;
+  - from the job's start (its claim) to its first command: median 9.3 us (24%);
+  - between its commands: median 16.8 us in all (42%);
+  - from its last command (the GET of the next program's code, 10 to 13 KB) to the next program's claim:
+    median 11.5 us (27%). That is the kernel's own code plus the runtime recognising the program.
+  So a tiny modifier costs about 40 us of code, nearly none of it in DMA. A call-graph profile of one SPU
+  thread on the course (run86) is next, to say which code.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

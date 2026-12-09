@@ -5074,7 +5074,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..fd8ea02 100644
+index 623f285..4ae591f 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,9 +38,34 @@
@@ -6536,7 +6536,7 @@ index 623f285..fd8ea02 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3150,418 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3150,459 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -6571,7 +6571,15 @@ index 623f285..fd8ea02 100644
 +#define SPU_MODULE_KEYS 262144u          /* power of two, open addressing */
 +static spu_module s_module[SPU_MODULE_MAX];
 +static unsigned s_module_count;
-+static struct { uint32_t hash; uint32_t off; uint16_t mod; uint8_t used; } *s_module_key;
++/* h2/len2: a second hash, of the len2 (16 to 64) bytes from the entry that lie in the lifted code range
++ * holding it. A full match compares those bytes too, so a key whose h2 differs from local store's cannot
++ * match and is passed over without touching its module. Why: entries are keyed by 16 bytes, and job
++ * programs built with one toolchain open alike. SSX: 212 of its 354 programs have the same 16 bytes at
++ * their entry (+0x30), 124 of them the audio engine's modifiers, so a claim tried about half of them, each
++ * a cache miss on another program's bytes and a compare, before the right one: 6 to 10 us between a job's
++ * code arriving and its start (run85's timeline), on every job of the sound's serial chains. Two programs
++ * of that group agree for 37 bytes from the entry at the median. SPU_MODULE_KEY2=0 skips the check. */
++static struct { uint32_t hash; uint32_t off; uint32_t h2; uint16_t mod; uint8_t used; uint8_t len2; } *s_module_key;
 +static unsigned s_module_keys;
 +static unsigned s_module_keys_left_out, s_modules_left_out;   /* the table was full */
 +static void spu_interp_entry_trace(spu_context* ctx, uint32_t pc);
@@ -6581,6 +6589,22 @@ index 623f285..fd8ea02 100644
 +    uint32_t h = 2166136261u;
 +    for (int i = 0; i < 16; ++i) h = (h ^ p[i]) * 16777619u;
 +    return h ? h : 1u;
++}
++/* The second key: n (16 to 64, a multiple of 4) bytes, a word at a time. */
++static uint32_t spu_module_hash2(const uint8_t* p, unsigned n)
++{
++    uint32_t h = 0x811C9DC5u ^ n;
++    for (unsigned i = 0; i < n; i += 4) {
++        uint32_t w; memcpy(&w, p + i, 4);
++        h = (h ^ w) * 0x01000193u; h ^= h >> 15;
++    }
++    return h;
++}
++static int spu_module_key2_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("SPU_MODULE_KEY2"); on = !(e && e[0] == '0'); }
++    return on;
 +}
 +
 +void spu_module_register(int image_id, const char* name, const uint8_t* bytes, uint32_t size,
@@ -6614,9 +6638,18 @@ index 623f285..fd8ea02 100644
 +        if (off < lo || off + 16 > hi) continue;
 +        if (s_module_keys >= SPU_MODULE_KEYS / 2) { left_out++; continue; }
 +        const uint32_t h = spu_module_hash16(bytes + off);
++        /* The code range holding the entry bounds the second key (16 bytes at least, as above). */
++        uint32_t len2 = 16;
++        for (unsigned c = 0; c < ncode; ++c)
++            if (off >= code[c].off && off < code[c].off + code[c].len) {
++                const uint32_t run = (code[c].off + code[c].len - off) & ~3u;
++                len2 = run > 64 ? 64 : run < 16 ? 16 : run;
++                break;
++            }
 +        uint32_t k = h & (SPU_MODULE_KEYS - 1);
 +        while (s_module_key[k].used) k = (k + 1) & (SPU_MODULE_KEYS - 1);
 +        s_module_key[k].hash = h; s_module_key[k].off = off;
++        s_module_key[k].len2 = (uint8_t)len2; s_module_key[k].h2 = spu_module_hash2(bytes + off, len2);
 +        s_module_key[k].mod = (uint16_t)s_module_count; s_module_key[k].used = 1;
 +        s_module_keys++;
 +    }
@@ -6814,8 +6847,16 @@ index 623f285..fd8ea02 100644
 +{
 +    if (!s_module_key || pc > SPU_LS_SIZE - 16 || (pc & 3)) return 0;
 +    const uint32_t h = spu_module_hash16(ctx->ls + pc);
++    const int key2 = spu_module_key2_on();
++    uint32_t h2_len = 0, h2 = 0;                    /* local store's second key, for the last length asked */
 +    for (uint32_t k = h & (SPU_MODULE_KEYS - 1); s_module_key[k].used; k = (k + 1) & (SPU_MODULE_KEYS - 1)) {
 +        if (s_module_key[k].hash != h) continue;
++        if (key2) {
++            const uint32_t n = s_module_key[k].len2;
++            if (pc + n > SPU_LS_SIZE) continue;      /* the module's code would run past local store */
++            if (n != h2_len) { h2 = spu_module_hash2(ctx->ls + pc, n); h2_len = n; }
++            if (s_module_key[k].h2 != h2) continue;
++        }
 +        spu_module* m = &s_module[s_module_key[k].mod];
 +        if (spu_module_skipped(m->name)) continue;
 +        const uint32_t off = s_module_key[k].off;
@@ -6956,7 +6997,7 @@ index 623f285..fd8ea02 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3571,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3612,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -6988,7 +7029,7 @@ index 623f285..fd8ea02 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3613,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3654,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -7023,7 +7064,7 @@ index 623f285..fd8ea02 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +3969,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +4010,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -7038,7 +7079,7 @@ index 623f285..fd8ea02 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +4005,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +4046,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -7047,7 +7088,7 @@ index 623f285..fd8ea02 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4297,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4338,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -7056,7 +7097,7 @@ index 623f285..fd8ea02 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4325,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4366,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -7065,7 +7106,7 @@ index 623f285..fd8ea02 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4457,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4498,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -7079,7 +7120,7 @@ index 623f285..fd8ea02 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4688,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4729,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -7088,7 +7129,7 @@ index 623f285..fd8ea02 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4725,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +4766,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -7118,7 +7159,7 @@ index 623f285..fd8ea02 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +5055,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +5096,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);

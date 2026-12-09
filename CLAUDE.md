@@ -2226,6 +2226,52 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would show it wrong: a hang or a crash (a reservation that should have been broken and was not: a
     lost update in the game's lock-free queues, which would show as jobs lost, the sound stopping for good,
     or the game freezing), or no change in the profile (the walk was not the cost).
+- Pack Y's runs (9 December 01:44 and 01:48, run89 counts on, run90 off; unattended, the replay, 240 s, no fault,
+  5,722 and 5,705 flips): `[ppu-resv] open reservation counts on` in run89, and `ppu_resv_break_line` gone from
+  its profile (3.5% of the same thread in run90). The PPU job threads together 39% of a core on the course
+  against 45% (predicted a third lower: WRONG, 13%). Sound on the course 70.8 blocks a second against 73.4,
+  with the cores held to 64% against 54% (predicted 10 to 30% more: WRONG). The walk was not what holds the
+  chain. `CELLNATIVE_RESV_OPEN` stays off by default. The profiles were of another "Job Thread" than run88's
+  (several threads match the name; the run script takes the first), so they compare with each other only.
+- The clock does not move the course's sound: run89 at 64% of the clock 71 blocks, run90 at 54% 73 (and on 7
+  December the hops did not lengthen from 80% to 61%). So most of a hop is waiting, not computing.
+- The course's dead time, read again (run84's 150 s window, `ftrace_waitkinds.py` in the scratchpad): 579
+  stretches of 150 us or more with no job start anywhere, 391 ms of the second. At their middle, counting each
+  kernel napping, looking or pausing as free: 0 or 1 kernel in a job 170 ms, 5 or 6 in a job 115 ms. So both:
+  stretches with free kernels waiting for the PPU side to queue the next job, and stretches where the game's
+  long jobs fill the kernels (`job_surfaceanalysis_ridgiprocity` 6.5 ms a job, `rasterize` 4.9,
+  `contactgenerator` 3.7, `skinpack` 2.2). `ridgiprocity`'s hot loop is plain float work, already on the
+  fast round-toward-zero path (`SPU_FLOAT_RZ` is on by default); nothing cheap there.
+- The PPU round trip's step 5 (a job thread running to the next job's start, 39 us median), split (run85,
+  `ftrace_step5split.py`): the job thread queues the job in 17 us (median); when it is left to an SPU that
+  was looking (2,247 of 2,562), that SPU starts it 35 us later (90%: 74); when a sleeper is woken (315), 46
+  us, but 1.1 ms at 90% (a wake that does not arrive and the nap runs out). The 35 us of a looking SPU, by its
+  MFC commands: about 25 commands (the table, the claim's GETLLAR/PUTLLC pairs, the job, its program), 10 us
+  inside them, little between them, and 6 to 10 us from the last command (the GET of the program's code) to
+  the job's start. That last stretch is the runtime recognising the program (`spu_module_claim`).
+- Why the claim is slow: it looks the 16 bytes at the entry up among every program's function starts, and
+  212 of SSX's 354 programs have the same 16 bytes at their entry (+0x30; 124 of them the audio engine's
+  modifiers, the sound's serial chains), 55 more another 16. So a claim tried about half of the group, each a
+  16-byte compare, a compare of that program's code and a cache miss on its bytes, before the right one. In
+  the profile (run91, an SPU thread on the course, pack Y) `spu_module_claim` is 3.6% of the thread with what
+  it calls, about 5 us a claim. Two programs of the group agree for 37 bytes from the entry at the median.
+- The second key (pack Z, in `runtime/spu/spu_channels.c`, in the patch; NOT yet run): each entry's key also
+  holds a hash of up to 64 bytes from the entry, only bytes inside the lifted code range that holds it, which
+  a full match compares anyway; a candidate whose second hash differs from local store's is passed over
+  without touching its program. So no program that matched before can be refused. `SPU_MODULE_KEY2=0`
+  (settings file) turns it off, for the control run on the same pack. Compiled into the build tree, no new
+  warning.
+- Its runs, written before them: pack Z, run85's settings (both timeline windows on the course, MFC commands
+  on), run92 with the second key, run93 with `SPU_MODULE_KEY2=0`. Compared with each other.
+  - From the last GET of a job's program to its start (the looking SPU's take): run93 6 to 10 us, run92
+    under 2 us. The modifier's cycle (`ftrace_jobcycle.py`, run85 42.6 us median) 5 to 8 us shorter in run92.
+  - `[spu-jobs]` claims and programs the same in both (no program lost to the interpreter): `[spu-interp]`
+    not in the settings, so watched as claims a program and as `left to the interpreter` lines.
+  - Sound on the course: the chain's hop about 10% shorter, so 5 to 15% more blocks a second in run92 than
+    in run93. Not 188.
+  - What would show it wrong: a program claimed less often or not at all in run92 (a key that refuses its
+    own program), a hang or a crash, or the stretch before a job's start unchanged (the time was not the
+    candidates).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

@@ -2585,6 +2585,54 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     - What would show it wrong: a crash or a hang; sound that is noise or silent where it was not (a conversion
       wrong: `[audio-peak]` 0.0000 throughout, or `[audio-feed]` far under run99's); jobs not claimed (a scan that
       misses a job: `[spu-jobs]` claims far under run99's 156 to 207 thousand in 10 s on the course).
+- Pack Z8's run (9 December 05:49, run100; unattended, N33, simpleperf on spu1 over both timeline windows, a cool start
+  at skin 28.0 C; 240 s, no fault, no crash). Scored against what was written before it (`cyc_per_block.py`):
+  - The scan: `spu_func_0003F8C8` 278 and 292 thousand cycles a block of sound (run98/run99 893 to 976), 2.7% of
+    spu1's cycles over the profile (run99 10.3%). Held, both. `[spu-jm-scan]` as before (1.8 million scans in 10 s the
+    faster way, 0 left to the lifted loop).
+  - The resampler (`spuresample@1108`): 156 to 159 thousand cycles a block (180 to 199). It runs twice a block in all
+    six windows, so a job is 78 to 79 thousand cycles against 90 to 99: 12 to 21% less. Predicted 15 to 25%: about held.
+  - The compressor (`spucompressor1@16B0`): 285 and 314 thousand cycles a block (225 to 283), but it ran 4.4 and 5.0
+    times a block against 4.0, so a job is 63 to 64 thousand cycles against 59 to 64. Predicted 15 to 25% less: WRONG,
+    unchanged. Not read yet why (the run's own `libmain.so` was rebuilt over before its lines were read).
+  - `spu_csflt` 11 to 15 thousand cycles a block (19 to 148): mostly gone, not gone; `spu_cuflt` and `spu_cfltu` 0.
+  - No crash or hang; `[spu-jobs]` 126,000 to 180,000 claims in 10 s on the course (run99 156,000 to 207,000), not far
+    under. Sound on the course (70 to 235 s): median 54 blocks a second (run99 58, run98 72), no prediction made.
+  - So the SPU threads do the same jobs for less (the kernel's scan alone about 600 thousand cycles a block, about 3%
+    of an SPU thread), and the sound does not move: as with the claim's key and the reservation walk.
+- The sound's path, block by block (`docs/fold8-performance-review.md`, "Sound follow-up", item 1; 9 December, at the
+  owner's word "do step 1"; pack Z9 = pack Z8 + this, compiled into the build tree, NOT yet run). `AUDIO_TRACE=1`
+  (settings file): `include/ps3emu/audio_ring_trace.h`, the hook in `mfc_do_transfer` (`runtime/spu/spu_dma.h`) and the
+  mixer's side in `libs/audio/cellAudio.c`, all in the patch. Every SPU PUT into the first started port's ring is timed
+  on `CLOCK_MONOTONIC`, and so is each read of a slot by the mixer:
+  - a PUT within half the ring (16 blocks, 85 ms) after the mixer read that slot is for the block just read there: if
+    that block was read with nothing written, it is a late write, and how late is counted;
+  - a later PUT is for the slot's next turn ("written ahead"), with how long before its turn the last write came;
+  - a slot read with nothing written that no late write reaches is "never written" at its next turn;
+  - the device's queue (SDL) is read at each submit: its least and mean in blocks, and how often it was empty.
+  One line a second, `[audio-trace] N s: ...`. It does not depend on what a block holds (it counts blocks written
+  silent apart), so it reads a muted game too. SSX's port: 8 channels, 32 blocks of 8 KB. If no SPU PUT lands in the
+  ring (`SPU PUTs into the ring 0`), the PPU writes it, and the write side is not traced.
+  - Checked without the game: the header driven on the phone by a test with a writer in time, two blocks late, never,
+    and in halves (`arttest/t.c` in the scratchpad): 252 ahead, 32 late (all 1 to 3 ms), 32 never, as the schedule; a
+    copy whose late writes come 20 blocks late (more than half the ring) fails. Compiled with the build's flags, no new
+    warning.
+- Its two runs, written before them: unattended, N33's settings plus `AUDIO_TRACE=1`, read on the course.
+  - Run A, everything muted: the owner set every volume in SSX's options to 0 and the game saved it (9 December
+    morning). The replay of `course1` with a new snapshot of that save (`CELLNATIVE_SAVE_SNAPSHOT=course1mute`), so the
+    options stay muted. This is item 3 of the same section (does the decoder's work fall when nothing is heard?).
+  - Run B, sound as always (the `course1` snapshot).
+  - Predicted in both: SPU PUTs into the ring, about one 8 KB PUT for each block written. The device queue never empty on
+    the course (`empty at 0`): the Android side is not what is heard. Of the blocks read with nothing written, most never
+    written rather than late (the game's lead "starts again behind a hole of 14 blocks": it skips blocks when behind),
+    late writes under a quarter of them. Written ahead about as many as `[audio-feed]`'s blocks with sound in run B (60
+    to 80 a second on the course), written 1 to 20 ms before their turn.
+  - In run A: nearly every block written ahead counted silent. The EA Layer 3 decoder's jobs a block
+    (`spudecealayer3`, `ftrace_perblock.py`) the same as run B's: my expectation is that the volume is applied after
+    decoding. If they fall by half or more and the blocks written ahead rise, the decoder is on the chain's path and
+    is the next thing to profile.
+  - What would show the trace wrong: blocks read far from 188 a second, or written ahead plus nothing written not
+    adding up to the blocks read.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

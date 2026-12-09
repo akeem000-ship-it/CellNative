@@ -112,10 +112,18 @@ index da9c592..a9f96c8 100644
  static inline void ps3_thread_name(const char* fmt, ...) { (void)fmt; }
  #endif
 diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
-index a21adb8..1a08203 100644
+index a21adb8..edc5800 100644
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -438,6 +438,76 @@ static inline float ld_be_f32(const float* p)
+@@ -23,6 +23,7 @@
+ #include <math.h>
+ #include "ps3emu/log_first.h"
+ #include "ps3emu/thread_name.h"
++#include "ps3emu/audio_ring_trace.h"   /* AUDIO_TRACE */
+ 
+ /* Event-queue push/lookup (runtime/syscalls/sys_event.c). Forward-declared
+  * rather than including sys_event.h to avoid pulling PPU context/syscall
+@@ -438,6 +439,173 @@ static inline float ld_be_f32(const float* p)
      return f;
  }
  
@@ -189,15 +197,116 @@ index a21adb8..1a08203 100644
 +}
 +#endif
 +
++#ifndef _WIN32
++/* AUDIO_TRACE=1 (include/ps3emu/audio_ring_trace.h): each block of the first port started,
++ * written ahead of its turn, late or never, against the SPU PUTs into the ring, and what the
++ * device's queue held at each submit. One line a second, after [audio-feed]. It does not look
++ * at what a block holds except to count blocks written silent, so it reads a muted title too. */
++typedef struct {
++    u32 read, ahead, ahead_silent, empty, never;
++    u32 lead_ms[AUDIO_ART_HIST];
++    u32 q_n, q_min, q_starved; u64 q_sum;
++} AudioTrace;
++static AudioTrace s_trace;
++static int audio_trace_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("AUDIO_TRACE"); on = e && *e && *e != '0'; }
++    return on;
++}
++static void audio_trace_arm(const AudioPortSlot* port)
++{
++    audio_art_state* t = &g_audio_art;
++    if (!audio_trace_on() || __atomic_load_n(&t->hi, __ATOMIC_RELAXED) || !port->buffer) return;
++    const u32 nblock = (u32)port->param.nBlock, nch = (u32)port->param.nChannel;
++    if (!nblock || nblock > AUDIO_ART_SLOTS || !nch) {
++        fprintf(stderr, "[audio-trace] not armed: %u blocks of %u channels\n", nblock, nch);
++        return;
++    }
++    t->lo = (u32)port->port_addr;
++    t->block_bytes = CELL_AUDIO_BLOCK_SAMPLES * nch * (u32)sizeof(float);
++    t->nblock = nblock;
++    t->period_ns = (uint64_t)CELL_AUDIO_BLOCK_SAMPLES * 1000000000ull / CELL_AUDIO_SAMPLE_RATE;
++    __atomic_store_n(&t->hi, (u32)port->port_addr + nblock * t->block_bytes, __ATOMIC_RELEASE);
++    fprintf(stderr, "[audio-trace] armed: ring 0x%08X, %u blocks of %u bytes\n", t->lo, nblock, t->block_bytes);
++}
++/* The mixer reads slot `slot` of the traced ring (under s_audio_mutex). */
++static void audio_trace_read(u32 slot, const float* block, u32 floats)
++{
++    audio_art_state* t = &g_audio_art;
++    const uint64_t now = audio_art_now_ns();
++    AudioTrace* a = &s_trace;
++    a->read++;
++    /* the turn before was read empty, and no late write came for it */
++    if (__atomic_load_n(&t->read_empty[slot], __ATOMIC_RELAXED)) a->never++;
++    const uint64_t bytes = __atomic_exchange_n(&t->put_bytes[slot], 0, __ATOMIC_RELAXED);
++    if (bytes) {
++        a->ahead++;
++        if (!audio_block_has_sound(block, floats)) a->ahead_silent++;
++        const uint64_t last = __atomic_load_n(&t->put_last_ns[slot], __ATOMIC_RELAXED);
++        uint64_t ms = now > last ? (now - last) / 1000000ull : 0;
++        if (ms >= AUDIO_ART_HIST) ms = AUDIO_ART_HIST - 1;
++        a->lead_ms[ms]++;
++    } else {
++        a->empty++;
++    }
++    __atomic_store_n(&t->read_empty[slot], bytes ? 0u : 1u, __ATOMIC_RELAXED);
++    __atomic_store_n(&t->read_at_ns[slot], now, __ATOMIC_RELEASE);
++}
++static void audio_trace_queue(u32 queued_samples)
++{
++    AudioTrace* a = &s_trace;
++    const u32 q = queued_samples / CELL_AUDIO_BLOCK_SAMPLES;
++    if (!a->q_n || q < a->q_min) a->q_min = q;
++    a->q_sum += q; a->q_n++;
++    if (!queued_samples) a->q_starved++;
++}
++/* the value below which `pct` percent of the histogram's counts lie, in its buckets */
++static u32 audio_trace_pct(const u32* h, u32 n, u32 pct)
++{
++    u32 total = 0, run = 0;
++    for (u32 i = 0; i < n; i++) total += h[i];
++    if (!total) return 0;
++    for (u32 i = 0; i < n; i++) { run += h[i]; if ((u64)run * 100 >= (u64)total * pct) return i; }
++    return n - 1;
++}
++static void audio_trace_report(unsigned long second)
++{
++    audio_art_state* t = &g_audio_art;
++    if (!__atomic_load_n(&t->hi, __ATOMIC_RELAXED)) return;
++    AudioTrace* a = &s_trace;
++    u32 late[AUDIO_ART_HIST];
++    for (u32 i = 0; i < AUDIO_ART_HIST; i++) late[i] = __atomic_exchange_n(&t->late_ms[i], 0u, __ATOMIC_RELAXED);
++    const u32 late_n = __atomic_exchange_n(&t->late_n, 0u, __ATOMIC_RELAXED);
++    const u64 puts = __atomic_exchange_n(&t->puts, 0, __ATOMIC_RELAXED);
++    const u64 pbytes = __atomic_exchange_n(&t->put_bytes_all, 0, __ATOMIC_RELAXED);
++    fprintf(stderr, "[audio-trace] %lu s: %u blocks read: %u written ahead of their turn (%u of them silent; "
++            "the last write %u ms before the turn at the median, 10%% %u, 90%% %u), %u read with nothing written; "
++            "%u written late (late by %u ms at the median, 90%% %u), %u never written; SPU PUTs into the ring %llu "
++            "(%llu KB); the device queue at a submit %u to %.1f blocks (min, mean), empty at %u\n",
++            second, a->read, a->ahead, a->ahead_silent,
++            audio_trace_pct(a->lead_ms, AUDIO_ART_HIST, 50), audio_trace_pct(a->lead_ms, AUDIO_ART_HIST, 10),
++            audio_trace_pct(a->lead_ms, AUDIO_ART_HIST, 90), a->empty,
++            late_n, audio_trace_pct(late, AUDIO_ART_HIST, 50), audio_trace_pct(late, AUDIO_ART_HIST, 90), a->never,
++            (unsigned long long)puts, (unsigned long long)(pbytes / 1024),
++            a->q_min, a->q_n ? (double)a->q_sum / a->q_n : 0.0, a->q_starved);
++    memset(a, 0, sizeof(*a));
++}
++#endif
++
  /* Mix one block from all active ports into s_mix_buffer (stereo float) */
  static void audio_mix_one_block(void)
  {
-@@ -478,10 +548,13 @@ static void audio_mix_one_block(void)
+@@ -478,10 +646,17 @@ static void audio_mix_one_block(void)
          u32 block_offset = block_idx * CELL_AUDIO_BLOCK_SAMPLES * nch;
          float* src = port->buffer + block_offset;
  
 +        { static int s_feed_on = -1; if (s_feed_on < 0) s_feed_on = cellaudio_peak_on();
 +          if (s_feed_on) audio_feed_count(&s_feed[p], port->buffer, nblock, nch, block_idx); }
++#ifndef _WIN32
++        if (g_audio_art.hi && (u32)port->port_addr == g_audio_art.lo)
++            audio_trace_read(block_idx, src, CELL_AUDIO_BLOCK_SAMPLES * nch);
++#endif
 +
          /* AUDIO_PEAK diag: which blocks of this port's WHOLE ring hold data,
           * vs which block the read cursor is on -- distinguishes "writer never
@@ -207,7 +316,7 @@ index a21adb8..1a08203 100644
            if (s_pk) { static _Thread_local unsigned _c;
              if ((++_c % 400) == 0) {
                  char map[36]; u32 b;
-@@ -493,8 +566,13 @@ static void audio_mix_one_block(void)
+@@ -493,8 +668,13 @@ static void audio_mix_one_block(void)
                      map[b] = nz ? '#' : '.';
                  }
                  map[b] = 0;
@@ -223,7 +332,7 @@ index a21adb8..1a08203 100644
              } } }
  
  #ifdef _WIN32   /* reported by the Windows mix thread's AUDIO_RATE */
-@@ -560,6 +638,11 @@ static void audio_mix_one_block(void)
+@@ -560,6 +740,11 @@ static void audio_mix_one_block(void)
   * Mixing thread
   * -----------------------------------------------------------------------*/
  
@@ -235,7 +344,7 @@ index a21adb8..1a08203 100644
  static void audio_notify_event_queues(void)
  {
      /* Push the audio-period event (data1 = CELL_AUDIO_EVENT_MIX = 0) to each
-@@ -569,12 +652,48 @@ static void audio_notify_event_queues(void)
+@@ -569,12 +754,48 @@ static void audio_notify_event_queues(void)
      for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {
          if (!s_notify_queues[i].in_use) continue;
          uint32_t qid = sys_event_find_queue_by_key(s_notify_queues[i].key);
@@ -287,7 +396,7 @@ index a21adb8..1a08203 100644
  /* The loudest sample of the block just mixed (AUDIO_PEAK). */
  static float audio_mix_peak(void)
  {
-@@ -648,7 +767,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+@@ -648,7 +869,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
          audio_mix_one_block();
          /* AUDIO_PEAK=1: report the mixed block's peak amplitude periodically so
           * "is any port producing sound" is answerable (LBP Bink movie audio). */
@@ -296,7 +405,7 @@ index a21adb8..1a08203 100644
            if (_ap) { static unsigned _n = 0; const float pk = audio_mix_peak();
              if ((++_n % 200) == 0 || (pk > 0.001f && _n < 40))
                  fprintf(stderr, "[audio-peak] block#%u peak=%.4f\n", _n, pk); } }
-@@ -700,6 +819,7 @@ static void* audio_mix_thread_func(void* arg)
+@@ -700,6 +921,7 @@ static void* audio_mix_thread_func(void* arg)
      audio_pace_init(&pacer, now_ns);
  
      unsigned long blocks = 0; float peak = 0.0f;
@@ -304,9 +413,14 @@ index a21adb8..1a08203 100644
      while (s_mix_thread_running) {
          clock_gettime(CLOCK_MONOTONIC, &clock);
          now_ns = (uint64_t)clock.tv_sec * ns_per_second + (uint64_t)clock.tv_nsec;
-@@ -734,10 +854,13 @@ static void* audio_mix_thread_func(void* arg)
+@@ -731,13 +953,18 @@ static void* audio_mix_thread_func(void* arg)
+ 
+         audio_mix_one_block();
+         audio_dump_mix();
++        if (g_audio_art.hi && has_device) audio_trace_queue(audio_backend_queued_samples());
          audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
          audio_notify_event_queues();
++        if (g_audio_art.hi) { static unsigned long tb; if (++tb % 188 == 0) audio_trace_report(tb / 188); }
          /* AUDIO_PEAK=1: the loudest sample of every second of mixed output (187.5 blocks of 256). */
 -        { static int pk_on = -1; if (pk_on < 0) pk_on = getenv("AUDIO_PEAK") ? 1 : 0;
 +        { static int pk_on = -1; if (pk_on < 0) pk_on = cellaudio_peak_on();
@@ -320,6 +434,16 @@ index a21adb8..1a08203 100644
            } }
      }
  
+@@ -983,6 +1210,9 @@ s32 cellAudioPortStart(u32 portNum)
+ 
+     mutex_lock(&s_audio_mutex);
+     s_ports[portNum].running = 1;
++#ifndef _WIN32
++    audio_trace_arm(&s_ports[portNum]);
++#endif
+     mutex_unlock(&s_audio_mutex);
+ 
+     return CELL_OK;
 diff --git a/libs/input/cellKb.c b/libs/input/cellKb.c
 index 6b4cdbc..16917d4 100644
 --- a/libs/input/cellKb.c
@@ -7572,10 +7696,26 @@ index 859aa6b..06924df 100644
  #ifdef __cplusplus
  } /* extern "C" */
 diff --git a/runtime/spu/spu_dma.h b/runtime/spu/spu_dma.h
-index b68b18e..4863410 100644
+index b68b18e..73d7792 100644
 --- a/runtime/spu/spu_dma.h
 +++ b/runtime/spu/spu_dma.h
-@@ -1390,13 +1390,14 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
+@@ -17,6 +17,7 @@
+ 
+ #include "spu_context.h"
+ #include "../../include/ps3emu/log_first.h"
++#include "../../include/ps3emu/audio_ring_trace.h"   /* AUDIO_TRACE: PUTs into a sound ring */
+ #include "spu_coherency.h"
+ #include <stdint.h>
+ #include <string.h>
+@@ -208,6 +209,7 @@ static void spu_put_watch_hit(const spu_context* spu, uint32_t lsa, uint64_t ea,
+ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
+                                    uint32_t size, uint32_t cmd)
+ {
++    if (mfc_is_put(cmd) && !(ea >> 32)) audio_art_put((uint32_t)ea, size);
+     { static uint32_t s_pw = 1u;   /* 1: not read yet, 0: off, else the watched word */
+       if (s_pw == 1u) { const char* e = getenv("PS3RECOMP_SPU_PUT_WATCH");
+                         s_pw = e && *e ? (uint32_t)strtoul(e, 0, 16) & ~3u : 0u; }
+@@ -1390,13 +1392,14 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
       * count-only rule halted a healthy job and wedged the frame. Halt only once
       * the repeats have also lasted SPU_DMA_REPEAT_SECS (default 30) of wall
       * time. Below that, back off 1 ms per repeat rather than spinning. */
@@ -13293,3 +13433,105 @@ index 4929d89..b0614bb 100644
      return CELL_OK;
  }
  
+diff --git a/include/ps3emu/audio_ring_trace.h b/include/ps3emu/audio_ring_trace.h
+new file mode 100644
+index 0000000..78e1f5f
+--- /dev/null
++++ b/include/ps3emu/audio_ring_trace.h
+@@ -0,0 +1,96 @@
++/*
++ * AUDIO_TRACE=1: when each block of a cellAudio port's ring was written, against when the
++ * mixer read it, on one clock (CLOCK_MONOTONIC), so a block that was silent when read can be
++ * told apart: written in time (and silent on purpose), written after its turn (and by how
++ * much), or never written. The writes are the SPU DMA PUTs that land in the ring
++ * (mfc_do_transfer, runtime/spu/spu_dma.h); a title whose PPU writes the ring shows none, and
++ * the log then says so. The read side is cellAudio.c's mixer, which also notes how much the
++ * Android device's queue held at each submit.
++ *
++ * A late write is told from an early one by time: a PUT into a slot within half the ring's
++ * length after the mixer read that slot is for the block just read there (late, if it was read
++ * with nothing written), and one after that is for the slot's next turn (ahead of it). SSX
++ * writes at most about 12 blocks ahead of a ring of 32, so an early write would need a lead of
++ * more than 16. Only writes "ahead" count for the next turn: a late write leaves the slot
++ * holding the old block, which the mixer then plays a whole ring late. A slot read empty that
++ * no PUT reaches before its next turn counts as never written.
++ *
++ * Shared state lives here, defined once (weak / selectany as in ps3_ftrace.h), so the SPU side
++ * and the audio library need no link to each other. Off unless the mixer arms it (lo < hi).
++ */
++#ifndef PS3EMU_AUDIO_RING_TRACE_H
++#define PS3EMU_AUDIO_RING_TRACE_H
++
++#include <stdint.h>
++
++#if defined(_MSC_VER) || defined(__MINGW32__)
++#  define PS3_ART_SHARED __declspec(selectany)
++#else
++#  define PS3_ART_SHARED __attribute__((weak))
++#endif
++
++enum { AUDIO_ART_SLOTS = 64, AUDIO_ART_HIST = 64 };
++
++typedef struct {
++    uint32_t lo, hi;                  /* the traced ring, guest EAs [lo, hi); hi 0 = off */
++    uint32_t block_bytes, nblock;
++    uint64_t period_ns;               /* one block's time: 256 / 48 kHz */
++    /* per slot, written by the PUT side, read and reset by the mixer */
++    uint64_t put_bytes[AUDIO_ART_SLOTS];      /* bytes PUT ahead of its turn since the mixer read it */
++    uint64_t put_last_ns[AUDIO_ART_SLOTS];    /* the last of those PUTs */
++    /* per slot, set by the mixer: when it last read the slot, and whether nothing had been
++     * written for that turn (cleared by the late write that follows, if one does) */
++    uint64_t read_at_ns[AUDIO_ART_SLOTS];
++    uint32_t read_empty[AUDIO_ART_SLOTS];
++    /* counts since the last report (the mixer exchanges them with 0) */
++    uint64_t puts, put_bytes_all;             /* every PUT into the ring */
++    uint32_t late_n;                          /* late writes (a slot read empty, then written) */
++    uint32_t late_ms[AUDIO_ART_HIST];         /* how late, in ms (the last bucket: that or more) */
++} audio_art_state;
++
++PS3_ART_SHARED audio_art_state g_audio_art = { 0 };
++
++#ifndef _WIN32
++#include <time.h>
++static inline uint64_t audio_art_now_ns(void)
++{
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
++}
++
++/* An SPU PUT of [ea, ea + size): called for every PUT, so the test comes first. */
++static inline void audio_art_put(uint32_t ea, uint32_t size)
++{
++    audio_art_state* s = &g_audio_art;
++    const uint32_t hi = __atomic_load_n(&s->hi, __ATOMIC_RELAXED);
++    if (__builtin_expect(ea >= hi, 1)) return;
++    const uint32_t lo = s->lo;
++    if (ea + size <= lo || !s->block_bytes) return;
++    const uint64_t now = audio_art_now_ns();
++    __atomic_add_fetch(&s->puts, 1, __ATOMIC_RELAXED);
++    __atomic_add_fetch(&s->put_bytes_all, size, __ATOMIC_RELAXED);
++    const uint32_t a = ea < lo ? lo : ea, b = ea + size > hi ? hi : ea + size;
++    for (uint32_t slot = (a - lo) / s->block_bytes; slot < s->nblock && lo + slot * s->block_bytes < b; slot++) {
++        const uint32_t s0 = lo + slot * s->block_bytes, s1 = s0 + s->block_bytes;
++        const uint32_t n = (b < s1 ? b : s1) - (a > s0 ? a : s0);
++        const uint64_t r = __atomic_load_n(&s->read_at_ns[slot], __ATOMIC_RELAXED);
++        if (r && now >= r && now - r < (uint64_t)(s->nblock / 2) * s->period_ns) {
++            /* for the block just read there: late, if it was read with nothing written */
++            if (__atomic_exchange_n(&s->read_empty[slot], 0u, __ATOMIC_RELAXED)) {
++                uint64_t ms = (now - r) / 1000000ull;
++                if (ms >= AUDIO_ART_HIST) ms = AUDIO_ART_HIST - 1;
++                __atomic_add_fetch(&s->late_ms[ms], 1, __ATOMIC_RELAXED);
++                __atomic_add_fetch(&s->late_n, 1, __ATOMIC_RELAXED);
++            }
++            continue;
++        }
++        __atomic_add_fetch(&s->put_bytes[slot], n, __ATOMIC_RELAXED);
++        __atomic_store_n(&s->put_last_ns[slot], now, __ATOMIC_RELAXED);
++    }
++}
++#else
++static inline void audio_art_put(uint32_t ea, uint32_t size) { (void)ea; (void)size; }
++#endif
++
++#endif

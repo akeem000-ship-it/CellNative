@@ -2695,9 +2695,14 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     own jobs (skinning, animation) take more of the same job starts than at 19, which is the fall above.
   - The game takes every mix event (`[audio-ring]`: 397 to 400 of 400 taken, 0 to 3 refused): it is woken 188 times a
     second and finishes about 70 blocks. The ring map shows bursts of 7 to 10 blocks written ahead, then nothing.
-  - Its code faults: 1, 3 and 4 are in the trace's SPU write side, which on SSX sees no write (the PPU fills the ring);
-    worth fixing for another title, not for the reading here. 2 (the lookup index's probe has no bound, a hang at load
-    for a title with more than about 262,000 SPU functions) is real and is to be fixed with a fall-back to the walk.
+  - Its code faults: 1, 3 and 4 are in the trace's SPU write side, which on SSX sees no write (the PPU fills the ring).
+    Fixed the same morning: 4 (`hi` loaded with acquire) and 1 (a late write's bytes now count for the slot's next
+    turn, where the mixer plays them); 3 (a microsecond race that can count one read as both ahead and never) left,
+    noted. 2 (the lookup index's probe had no bound, a hang at load for a title with more than about 262,000 SPU
+    functions) fixed: past half the table the index stops filling, says so once (`[spu-lookup] the (address, image)
+    index is full ...`) and `spu_lookup` walks for the rest of the run. Compiled with the build's flags, no new
+    warning; the trace's phone test passes again; NOT run in the game (SSX has about 70,000 functions, so it cannot
+    reach the limit).
   - Its part 3 (RPCS3's dynamic period, a buffer in front of the device, time stretching): with the producer at about
     37% of real time for whole minutes while the game runs at 30 frames a second, a buffer drains and a stretch plays
     the music at a third of its speed. They answer short dips, not this. The beforemix event (2.6 ms earlier) adds no

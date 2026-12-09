@@ -5074,7 +5074,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..9824a52 100644
+index 623f285..010fd80 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,9 +38,34 @@
@@ -6517,7 +6517,7 @@ index 623f285..9824a52 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3133,374 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3133,418 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -6790,6 +6790,7 @@ index 623f285..9824a52 100644
 +}
 +#endif
 +
++static void spu_interp_name_entry(const spu_context* ctx, uint32_t pc, char* out, size_t n);
 +static int spu_module_claim(spu_context* ctx, uint32_t pc)
 +{
 +    if (!s_module_key || pc > SPU_LS_SIZE - 16 || (pc & 3)) return 0;
@@ -6848,6 +6849,8 @@ index 623f285..9824a52 100644
 +                  fprintf(stderr, "[spu-module] the entry table is FULL: %u entries of %u programs were left out, and a "
 +                          "program with none stays interpreted (SPU_MODULE_KEYS, spu_channels.c)\n",
 +                          s_module_keys_left_out, s_modules_left_out);
++              { extern void (*g_spu_interp_name_hook)(const spu_context*, uint32_t, char*, size_t);
++                if (getenv("SPU_INTERP_STATS")) g_spu_interp_name_hook = spu_interp_name_entry; }
 +              if (getenv("SPU_INTERP_TRACE")) {
 +                  extern void (*g_spu_interp_entry_hook)(spu_context*, uint32_t);
 +                  g_spu_interp_entry_hook = spu_interp_entry_trace;
@@ -6862,6 +6865,47 @@ index 623f285..9824a52 100644
 +        return 1;
 +    }
 +    return 0;
++}
++
++/* SPU_INTERP_STATS: what an interpreter entry at LS pc is. The 32 bytes there are looked for
++ * in every lifted job program (4-byte steps); for each program found (three at most): its name,
++ * the offset, whether the whole of its lifted code is in local store at the base that gives
++ * (so a claim could have succeeded), and whether the 16 bytes at pc are one of the claim's keys
++ * (a function start; if not, an entry there is never claimed). Slow; runs once for each new
++ * entry in a report period, on the SPU thread that met it. */
++static void spu_interp_name_entry(const spu_context* ctx, uint32_t pc, char* out, size_t n)
++{
++    out[0] = 0;
++    if (pc > SPU_LS_SIZE - 32) return;
++    const uint8_t* const b = ctx->ls + pc;
++    const uint32_t h = spu_module_hash16(b);
++    int key = 0;
++    if (s_module_key)
++        for (uint32_t k = h & (SPU_MODULE_KEYS - 1); s_module_key[k].used; k = (k + 1) & (SPU_MODULE_KEYS - 1))
++            if (s_module_key[k].hash == h) { key = 1; break; }
++    size_t len = 0;
++    int hits = 0;
++    const unsigned count = __atomic_load_n(&s_module_count, __ATOMIC_ACQUIRE);
++    for (unsigned i = 0; i < count && hits < 3; ++i) {
++        const spu_module* m = &s_module[i];
++        for (uint32_t off = 0; off + 32u <= m->size; off += 4u) {
++            if (memcmp(m->bytes + off, b, 32) != 0) continue;
++            uint32_t at = 0;
++            const uint32_t base = pc - off;
++            const int place = pc >= off && base <= SPU_LS_SIZE - m->size && (m->canon || base == m->fixed_base);
++            const int whole = place && spu_module_matches(ctx, m, base, &at);
++            len += (size_t)snprintf(out + len, n - len, "%s%s+0x%X", hits ? "; " : "", m->name, off);
++            if (len >= n) break;
++            if (whole) len += (size_t)snprintf(out + len, n - len, " (all its code is there)");
++            else if (place) len += (size_t)snprintf(out + len, n - len, " (differs at +0x%X)", at);
++            else len += (size_t)snprintf(out + len, n - len, " (not at a base it can run at)");
++            hits++;
++            break;
++        }
++        if (len >= n) { out[n - 1] = 0; return; }
++    }
++    if (!hits) len += (size_t)snprintf(out + len, n - len, "in no lifted job program");
++    if (len < n) snprintf(out + len, n - len, key ? ", a claim key" : ", not a claim key");
 +}
 +
 +/* For the periodic report: modules registered, modules seen so far, claims in total. */
@@ -6893,7 +6937,7 @@ index 623f285..9824a52 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3510,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3554,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -6925,7 +6969,7 @@ index 623f285..9824a52 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3552,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3596,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -6960,7 +7004,7 @@ index 623f285..9824a52 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +3908,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +3952,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -6975,7 +7019,7 @@ index 623f285..9824a52 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +3944,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +3988,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -6984,7 +7028,7 @@ index 623f285..9824a52 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4236,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4280,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -6993,7 +7037,7 @@ index 623f285..9824a52 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4264,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4308,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -7002,7 +7046,7 @@ index 623f285..9824a52 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4396,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4440,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -7016,7 +7060,7 @@ index 623f285..9824a52 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4627,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4671,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -7025,7 +7069,7 @@ index 623f285..9824a52 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4664,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +4708,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -7055,7 +7099,7 @@ index 623f285..9824a52 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +4994,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +5038,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);
@@ -7380,10 +7424,33 @@ index 077a1b9..953a164 100644
              SPU_DRAIN_POP_IRQ();
              spu_restart_dispatch(ctx);
 diff --git a/runtime/spu/spu_interp.c b/runtime/spu/spu_interp.c
-index 1d37e05..73bdf87 100644
+index 1d37e05..b389f52 100644
 --- a/runtime/spu/spu_interp.c
 +++ b/runtime/spu/spu_interp.c
-@@ -441,12 +441,17 @@ static void interp_stats_step(const spu_context* ctx)
+@@ -394,6 +394,10 @@ static long s_is = -1;
+ static volatile long long s_is_tot;
+ static int s_is_img[IS_N]; static uint32_t s_is_page[IS_N]; static volatile long long s_is_cnt[IS_N];
+ static int s_ie_img[IS_N]; static uint32_t s_ie_pc[IS_N]; static volatile long long s_ie_cnt[IS_N];
++/* What each entry is, worked out when the entry is first counted (while its code is still in
++ * local store): set by spu_channels.c, which knows the lifted job programs. */
++void (*g_spu_interp_name_hook)(const spu_context*, uint32_t, char*, size_t);
++static char s_ie_name[IS_N][160];
+ static unsigned long long s_is_t0;
+ 
+ static int interp_stats_on(void)
+@@ -421,7 +425,10 @@ static void interp_stats_top(const char* what, int* img, uint32_t* key, volatile
+         for (int j = 0; j < IS_N; j++)
+             if (cnt[j] > 0 && (best < 0 || cnt[j] > cnt[best])) best = j;
+         if (best < 0) break;
+-        fprintf(stderr, "    img=0x%08X ls=0x%05X  %lld\n", (uint32_t)img[best], key[best], cnt[best]);
++        if (cnt == s_ie_cnt && s_ie_name[best][0])
++            fprintf(stderr, "    img=0x%08X ls=0x%05X  %lld  %s\n", (uint32_t)img[best], key[best], cnt[best], s_ie_name[best]);
++        else
++            fprintf(stderr, "    img=0x%08X ls=0x%05X  %lld\n", (uint32_t)img[best], key[best], cnt[best]);
+         cnt[best] = -cnt[best];
+     }
+     for (int j = 0; j < IS_N; j++) cnt[j] = 0;
+@@ -441,12 +448,17 @@ static void interp_stats_step(const spu_context* ctx)
      s_is_tot = 0; s_is_t0 = now;
  }
  
@@ -7402,7 +7469,25 @@ index 1d37e05..73bdf87 100644
              if (ctx->resident_code[s].image_id && pc >= ctx->resident_code[s].lsa &&
                  pc - ctx->resident_code[s].lsa < ctx->resident_code[s].size) {
                  owner = ctx->resident_code[s].image_id;
-@@ -472,6 +477,9 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+@@ -455,7 +467,16 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+                 key = ctx->resident_code[s].canon
+                     ? pc - ctx->resident_code[s].lsa + ctx->resident_code[s].canon : pc;
+             }
+-        interp_stats_bump(s_ie_img, s_ie_pc, s_ie_cnt, owner, key);
++        {   /* the entry's slot; a new one is named while its code is in local store */
++            int i;
++            for (i = 0; i < IS_N && s_ie_cnt[i]; i++)
++                if (s_ie_img[i] == owner && s_ie_pc[i] == key) break;
++            if (i < IS_N && !s_ie_cnt[i]) {
++                s_ie_name[i][0] = 0;
++                if (g_spu_interp_name_hook) g_spu_interp_name_hook(ctx, pc, s_ie_name[i], sizeof s_ie_name[i]);
++            }
++            interp_stats_bump(s_ie_img, s_ie_pc, s_ie_cnt, owner, key);
++        }
+     }
+     ctx->pc = start_lsa & 0x3FFFC;
+     ctx->status = SPU_STATUS_RUNNING;
+@@ -472,6 +493,9 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
      static int _g1=-1; if(_g1<0){const char*e=getenv("YDKJ_CRI_GATE1TRACE");_g1=e?atoi(e):0;}
      static int _g1in=0;
      uint32_t ring[64]; int rc=0, rn=0;
@@ -7412,7 +7497,7 @@ index 1d37e05..73bdf87 100644
      for (;;) {
          /* Match the lifted path: only synthetic HLE tasks may bypass the
           * resident policy. Real tasksets also store 0xA70 in their API table.
-@@ -493,8 +501,17 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+@@ -493,8 +517,17 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
           * un-lifted image (e.g. a title's raw SPU jobs) must never rejoin
           * another image's functions that happen to share an LS address. */
          /* ponytail: pc-only match; a recursive call through the same site would stop early -- compare r1 too if one shows up. */
@@ -7432,7 +7517,7 @@ index 1d37e05..73bdf87 100644
          if (_g1>0) {
              int inr = (ctx->pc >= 0x26E80u && ctx->pc < 0x26F14u);
              if (inr) { _g1in = 1; }
-@@ -525,7 +542,7 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+@@ -525,7 +558,7 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
              fprintf(stderr,"[spu-trace] LS ctx: RUN=%08X READY=%08X PEND=%08X ENA=%08X SIG=%08X WAIT=%08X | 2790=%08X 2794=%08X 27D8=%08X 2FB0=%08X\n",
                  LB(0x2700),LB(0x2710),LB(0x2720),LB(0x2730),LB(0x2740),LB(0x2750),LB(0x2790),LB(0x2794),LB(0x27D8),LB(0x2FB0));
              #undef LB
@@ -7441,7 +7526,7 @@ index 1d37e05..73bdf87 100644
          }
          if (spu_step(ctx)) {
              /* stop 0x110 = SYS_SPU_THREAD_STOP_RECEIVE_EVENT. The worker writes
-@@ -547,7 +564,9 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+@@ -547,7 +580,9 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
                  ctx->status = SPU_STATUS_RUNNING;
                  continue;
              }

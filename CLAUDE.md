@@ -2088,6 +2088,20 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     candidate that shares a modifier's entry (+0x30) but not its code. Whether the program really in local
     store then runs interpreted is what run80 (`SPU_INTERP_STATS=10`, on the course) shows. Interpreted
     jobs write no job record to the timeline, so a timeline undercounts such a chain.
+- The interpreter on the course (8 December 21:30, run80, pack V2, unattended, `SPU_INTERP_STATS=10`, no
+  fault): 4 to 6 million SPU instructions a second interpreted on the course, against 0.3 to 0.8 in the
+  logos and menus. Nearly all of it in local-store pages 0x800 to 0x5800 credited to the job kernel's own
+  image, which is what the statistics do for code in no resident program: job programs loaded there that
+  no claim recognised, so they run interpreted from their start to their end. The entries inside claimed
+  programs (`spurechannel` and two others at 0x1174, 0x1138, 0x1AB0, 0x10D8: case code not lifted) are a
+  smaller part. Which programs sit at 0x2000 to 0x3000 on the course, and why no claim takes them, is not
+  known yet.
+- Naming the interpreter's entries (pack W = pack V2 + this, NOT yet run): with `SPU_INTERP_STATS`, the
+  first time an entry is counted in a report period its 32 bytes are looked for in every lifted job
+  program, and the report line names up to three: the program, the offset, whether all of its lifted
+  code is in local store at the base that gives, and whether the entry is a claim key (a function
+  start). `spu_interp_name_entry` in `runtime/spu/spu_channels.c`, the hook in `spu_interp.c`, in the
+  patch. "in no lifted job program" would mean the converter never found that program.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

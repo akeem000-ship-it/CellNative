@@ -2661,6 +2661,35 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     about as `[audio-feed]` (60 to 80 a second); of the rest, never more than late (the game skips ahead when its lead
     is used up), late under a quarter; sound first seen 5 to 60 ms before its turn. If late is most of them, the
     game writes every block and only late, and a longer device-side lead would turn late blocks into heard ones.
+- `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
+  - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
+    (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the
+    `[RSX gpu]` line just before it; the course is the seconds with 10 ms or more of GPU a frame):
+    | run | the course's flips a second | sound blocks a second | correlation, second by second |
+    |---|---|---|---|
+    | run60 (pack K) | 17.8 | 89.9 | 0.28 |
+    | run61 (pack L) | 19.4 | 93.2 | 0.12 |
+    | run97 | 29.6 | 66.1 | 0.15 |
+    | run98 | 29.6 | 72.9 | 0.07 |
+    | run99 | 29.4 | 61.3 | 0.29 |
+    | run100 | 29.2 | 61.0 | 0.12 |
+    | run102 | 29.3 | 68.2 | 0.12 |
+    So the sound does not track the frame rate: within a run hardly at all, and across runs the other way (since
+    plain registers took the course from about 19 to about 30 flips a second, its sound fell from about 90 to 61 to 73
+    blocks; the builds differ in other ways too). By the review's own written test, "the sound is the game's speed"
+    is wrong. Its premise was run59's 15.6 fps, from before plain registers.
+  - Its arithmetic stands and fits this: a block is about 155 job starts, whole sound needs about 29,000 sound job
+    starts a second, and the course's best second had 25,307 job starts of every kind. At 30 frames a second the game's
+    own jobs (skinning, animation) take more of the same job starts than at 19, which is the fall above.
+  - The game takes every mix event (`[audio-ring]`: 397 to 400 of 400 taken, 0 to 3 refused): it is woken 188 times a
+    second and finishes about 70 blocks. The ring map shows bursts of 7 to 10 blocks written ahead, then nothing.
+  - Its code faults: 1, 3 and 4 are in the trace's SPU write side, which on SSX sees no write (the PPU fills the ring);
+    worth fixing for another title, not for the reading here. 2 (the lookup index's probe has no bound, a hang at load
+    for a title with more than about 262,000 SPU functions) is real and is to be fixed with a fall-back to the walk.
+  - Its part 3 (RPCS3's dynamic period, a buffer in front of the device, time stretching): with the producer at about
+    37% of real time for whole minutes while the game runs at 30 frames a second, a buffer drains and a stretch plays
+    the music at a third of its speed. They answer short dips, not this. The beforemix event (2.6 ms earlier) adds no
+    job starts.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

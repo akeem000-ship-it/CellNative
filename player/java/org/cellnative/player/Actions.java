@@ -9,6 +9,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.util.Log;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.ScrollView;
@@ -34,6 +35,11 @@ final class Actions {
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
     interface Job { String run() throws Exception; }
+
+    /* Imports still running, and what to do once none is (a game asked for over USB while its pack
+     * was still being added: run82 and run83 of 8 December started the old pack). afterImport: UI thread only. */
+    static final java.util.concurrent.atomic.AtomicInteger importing = new java.util.concurrent.atomic.AtomicInteger();
+    static Runnable afterImport;
 
     static void toast(Activity a, String s) { Toast.makeText(a, s, Toast.LENGTH_LONG).show(); }
 
@@ -199,15 +205,28 @@ final class Actions {
         String source = intent.getStringExtra("import_source");
         if (pack == null) return;
         intent.removeExtra("import_pack");
+        importing.incrementAndGet();
+        Log.i("CellNative", "import: adding " + pack);
         background(a, "Adding…", () -> {
-            Library.Game g = Library.importPack(a, new File(pack));
-            if (source != null && !source.isEmpty()) Library.attachSource(a, g, new File(source));
-            else if (g.needsSource()) {
-                File game = Library.gameNextTo(new File(pack), g);
-                if (game != null) Library.attachSource(a, g, game);
+            try {
+                Library.Game g = Library.importPack(a, new File(pack));
+                if (source != null && !source.isEmpty()) Library.attachSource(a, g, new File(source));
+                else if (g.needsSource()) {
+                    File game = Library.gameNextTo(new File(pack), g);
+                    if (game != null) Library.attachSource(a, g, game);
+                }
+                Log.i("CellNative", "import: " + g.id + " added from " + pack);
+                return "Added " + g.title + ".";
+            } catch (Exception e) {
+                Log.w("CellNative", "import: " + pack + " failed: " + e.getMessage());
+                throw e;
+            } finally {
+                importing.decrementAndGet();   /* here, so a screen closed meanwhile cannot leave it up */
             }
-            return "Added " + g.title + ".";
-        }, done);
+        }, () -> {
+            if (done != null) done.run();
+            if (importing.get() == 0 && afterImport != null) { Runnable r = afterImport; afterImport = null; r.run(); }
+        });
     }
 
     static void editKey(Activity a, Library.Game g, Runnable done) {

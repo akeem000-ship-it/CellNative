@@ -69,6 +69,16 @@ public class LibraryActivity extends Activity {
         final String id = intent.getStringExtra("play");
         if (id == null || id.isEmpty()) return;
         intent.removeExtra("play");
+        if (Actions.importing.get() > 0) {   /* the pack being added may be this game's: start it after */
+            Log.i("CellNative", "play: " + id + " waits for the import still running");
+            Actions.afterImport = () -> startAsked(id);
+            return;
+        }
+        startAsked(id);
+    }
+
+    private void startAsked(String id) {
+        if (isFinishing()) return;
         Library.Game g = Library.find(this, id);
         if (g == null) { Log.w("CellNative", "play: no game " + id + " in the library"); return; }
         Log.i("CellNative", "play: starting " + id + " (asked for over USB)");

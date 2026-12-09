@@ -10151,10 +10151,10 @@ index 69fc759..59cf0ed 100644
                 if p['status'] == 'registered') > 262144:
 diff --git a/tools/spu_raw_modules.py b/tools/spu_raw_modules.py
 new file mode 100644
-index 0000000..8d986de
+index 0000000..a26ff79
 --- /dev/null
 +++ b/tools/spu_raw_modules.py
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,508 @@
 +#!/usr/bin/env python3
 +"""Find the SPU job programs a title keeps as raw data, lift them, and write their registration.
 +
@@ -10388,6 +10388,76 @@ index 0000000..8d986de
 +    return sorted(out - starts)
 +
 +
++_OP_BR = 0x064                             # `br`, the top nine bits of the word
++
++
++def _after_jumps(buf, base, funcs):
++    """Entries right after a return or an unconditional branch.
++
++    A routine reached only through a pointer (the sound plug-ins' routines that the mixer
++    calls with `bisl`, once or more for every pass of its loops) begins after the `bi $0` or
++    `br` that ends the code before it, often with one or two padding words (`lnop`, `nop`)
++    that the pointer points at. The detector either began a function after the padding
++    (spusend 0x1AAC, spuroute 0x17A4) or ran the function before it across the return
++    (spusineplayer 0x1108, spusndplayer1 0x1160), so the address the pointer holds was no
++    entry, and every call started in the interpreter (SSX, BLUS30849, on the first course:
++    spusndplayer1 alone 100,000 to 130,000 interpreted entries in 10 s).
++
++    For every `bi $0` and `br` inside a detected function: each word after it up to and
++    including the first one that is not padding, unless a function starts there already.
++    Taken only when the four words from that first instruction on are code (no `stop`,
++    nothing undecodable), and, for an address in no function, when everything up to the
++    next function is code, as for a switch's case in a gap."""
++    if not funcs:
++        return []
++    starts = {s for s, _ in funcs}
++    lo = min(starts)
++    code_end = min(max(e for _, e in funcs), base + (len(buf) & ~3))
++
++    def word(pc):
++        return struct.unpack_from(">I", buf, pc - base)[0]
++
++    def kind(pc):
++        w = word(pc)
++        return spu_decode(w, pc).mnemonic if w else "stop"
++
++    def inside(pc):
++        return any(s <= pc < e for s, e in funcs)
++
++    out = set()
++    for pc in range(lo, code_end - 4, 4):
++        w = word(pc)
++        ret = (w >> 21) == _OP_BI and not ((w >> 7) & 0x7F) and not (w & 0x7F) and kind(pc) == "bi"
++        jump = (w >> 23) == _OP_BR and kind(pc) == "br"
++        if not (ret or jump) or not inside(pc):
++            continue
++        run, a = [], pc + 4
++        while a < code_end and len(run) < 4:
++            run.append(a)
++            if kind(a) not in _PADDING:
++                break
++            a += 4
++        if not run or a >= code_end or kind(a) in _PADDING:
++            continue
++        if any(kind(x) in _NOT_CODE for x in range(a, min(a + 16, code_end), 4)):
++            continue
++        if not inside(a):
++            nxt = min([m for m in starts if m > a], default=code_end)
++            if any(kind(x) in _NOT_CODE for x in range(a, nxt, 4)):
++                continue
++        out.update(run)
++    return sorted(out - starts)
++
++
++def _zero(buf, base, s, e):
++    """A detected function made of zero words: data (a word the loader writes, such as the
++    job program's entry word at +0x30), not code. Lifted, it made the whole-code comparison
++    of the claim fail on that word, and the program ran interpreted from start to end
++    (SSX: module_16E6E00 0x1030, 16 to 23 million interpreted instructions in 10 s on the
++    first course, three quarters of all; 12 of its 354 programs had one)."""
++    return not any(buf[s - base:e - base])
++
++
 +def _functions(mod, data, gaps=True, computed=True):
 +    buf = data[mod["offset"]:mod["offset"] + mod["size"]]
 +    if mod["kind"] == "module":
@@ -10396,11 +10466,12 @@ index 0000000..8d986de
 +        base, skip, entry = 0, 0, 0
 +    funcs, _ = detect_functions(buf[skip:], base + skip, verbose=False, raw=True)
 +    funcs = sorted((int(s), int(e)) for s, e in funcs if e > s)
++    funcs = [(s, e) for s, e in funcs if not _zero(buf, base, s, e)]
 +    if gaps:
 +        funcs = sorted(funcs + _gap_functions(buf, base, funcs))
 +    starts = {s for s, _ in funcs}
 +    extra = []
-+    if entry not in starts:
++    if entry not in starts and not _zero(buf, base, entry, entry + 4):
 +        if any(s < entry < e for s, e in funcs):
 +            extra.append(entry)
 +        else:
@@ -10409,6 +10480,7 @@ index 0000000..8d986de
 +            funcs.sort()
 +    if computed:
 +        extra += [a for a in _computed_targets(buf, base, funcs) if a not in extra and a not in starts]
++        extra += [a for a in _after_jumps(buf, base, funcs) if a not in extra and a not in starts]
 +    return buf, base, funcs, extra
 +
 +

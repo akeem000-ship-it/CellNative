@@ -2118,6 +2118,49 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   MFC command on the timeline as `PS3_FT_SPU_MFC` (kind 25: a = command | size << 8, b = LS address, the
   span covering the runtime's handling and the idle bookkeeping), to split a small job's 70 us into the
   kernel's own code and the runtime's handling of its transfers.
+- Pack W3's first two runs (22:28 and 22:33) ran pack W, not W3: the converter's import of the new pack
+  was still going in the app when the run script asked for "play", and the old pack started (the log's
+  `CELLNATIVE_PACK` line says which pack ran). Fixed twice, NOT yet on the phone: the run script stops a run
+  whose `CELLNATIVE_PACK` is not the pack just made (`EXPECT_PACK`), and the app now holds a "play" that
+  comes while an import is running until it ends, and logs `import: ... added` or `failed`
+  (`Actions.importing`, `afterImport`; `LibraryActivity.startAsked`). `classes.dex` rebuilt and in the
+  installed converter; the next convert's app has it.
+- Run82 (8 December 22:41, pack W3, unattended, `SPU_INTERP_STATS=10`, the interpreter's entries ranked by
+  the instructions they ran; 270 s, no fault). On the course, of 35 to 56 million interpreted SPU
+  instructions in 10 s:
+  - `module_16E6E00` 75 to 85%: 16 to 23 million at one entry (+0xF58, about 1,000 instructions a call,
+    15,000 to 20,000 calls) and 14 to 15 million at another (+0x148), the rest at four more. This is the
+    program with the all-zero lifted function at +0x30 (run81): its claim fails at that word every time,
+    and it runs interpreted from its start to its end. A game job, not the sound's, but on the same six
+    kernels as the sound chain.
+  - Then the sound programs: `spusndplayer1` (+0x174 and +0x138, 2.5 to 3.3 million, 100,000 to 130,000
+    entries), `spuroute` +0x7A0, `spusend` +0xAA8 and +0xAB0 (1 to 1.7 million each).
+  - Why the sound programs' entries are interpreted (read in their code): each is a routine the mixer
+    calls through a pointer, and the pointer holds a padding word (`nop`) in front of the routine. The
+    function finder either began the function after the padding (`spusend` 0x1AAC for 0x1AA8, `spuroute`
+    0x17A4 for 0x17A0) or ran the function before it across its return (`spusineplayer` 0x1108,
+    `spusndplayer1` 0x1160). So the address called was no entry, and every call began in the interpreter.
+- Two lifter changes (pack X, in `tools/spu_raw_modules.py`, in the patch; NOT yet run):
+  - `_zero`: a detected function made of zero words is dropped (data: the job program's entry word that
+    the loader writes, and padding). 23 such in 12 programs.
+  - `_after_jumps`: after every `bi $0` (a return) and `br` inside a function, each word up to and
+    including the first that is not padding becomes an entry, when the code from there is code. 6,406
+    more entries over the 354 programs; all four entries above are among them. Under the same switch as
+    the switch cases, so a program whose lift fails with them is lifted again without.
+  - Checked without the phone: the new functions run over the stored code of all 354 programs. The convert
+    lifts and compiles them all again.
+- Pack X's run, written before it: unattended, run82's settings (N23: the replay of `course1`, 270 s,
+  `SPU_INTERP_STATS=10`), the pack checked by its date. Compared with run82 on the course:
+  - Interpreted SPU instructions under 1 million a second on the course (run82: 3.5 to 5.6 million);
+    `module_16E6E00` and the four sound entries gone from the ranked entries.
+  - `[spu-jobs]` claims of `module_16E6E00` up (run82: 3,449 in 10 s) and the job timeline's sound jobs a
+    block unchanged (the same work, now compiled).
+  - The SPU threads' share of a core a few points lower each (run82: 36 to 40%).
+  - Sound on the course: run82 37 to 70 blocks a second. Expected: a little more, perhaps 10 to 30%, since
+    the kernels were asleep half the time and the sound is held by waiting, not by their capacity; a
+    shorter `module_16E6E00` frees a kernel sooner for the next sound job. Not 188.
+  - What would show it wrong: a crash, the game hanging, jobs not starting, or a lift that failed for a
+    program (the convert's log says which were lifted again without the new entries).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

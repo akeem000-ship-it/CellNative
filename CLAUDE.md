@@ -2948,6 +2948,20 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   would have stayed for every later build) was removed. The pipeline was restarted at about 17:25. The PPU job
   functions the job threads run (`func_00D4C6DC` and its callees) may be among the files with no counts; the SPU code,
   the job programs and the runtime are all counted.
+  - Restarted (17:16): `025` and the hot file compiled without the counters; the other eight (`019`, `020`, `036`,
+    `049`, `052`, `053`, `055`, `532`) crash the same way WITHOUT them too. `049` compiled by hand with every profile
+    flag removed (`-###` shows no profile option reaching cc1) crashes in the register coalescer on `func_00673CF8`
+    every time (three runs, about 90 to 140 s each), also with `-fno-integrated-cc1`, `-fno-stack-protector`,
+    `-mllvm -terminal-rule=false` and `-mllvm -join-splitedges=false`; with `-mllvm -join-liveintervals=false` it
+    crashes later, in the machine instruction scheduler. Yet pack Y's convert (9 December about 00:05 to 01:40)
+    compiled the same `recompiled\` files (dated 00:05, unchanged since), with the same NDK (unchanged since 2
+    December), the same CPU flags and the same per-file flags, with no crash and no file put at -O0. The only
+    headers they include are `ppu_recomp.h` (00:05) and `runtime/ppu/ppu_vmx.h` (2 December). What differs is NOT
+    known; memory is not it (40 GB free, the crashing compiles under 1.3 GB). The converter's own fallback puts the
+    eight at -O0 for this build (`o0_sources.txt`), and they will crash the same way in the build with the counts, so
+    the PGO pack has those eight files at -O0: none of them holds a function of the hot list (those are in
+    `ppu_recomp_hot.cpp`), but run109 against run105 then differs in more than PGO on the PPU side. The SPU
+    figures run109 is scored on (cycles a sound job) do not involve those files.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that

@@ -1926,6 +1926,37 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   on the course. A measurement, not a change to the game; written before it: the library time is
   mostly memory copies (`memcpy`) of converted vertices into the upload ring and of the game's vertex
   and index data, called from the engine's draw path.
+- The renderer thread's profile (8 December 20:17, run74: unattended, the replay of `course1`, N11b with
+  plain registers by default; `simpleperf record --app org.cellnative.app -t <rsx render> -g`, 20 s on the
+  course from 113 s, 9,756 samples; the shell may only profile the app by its name, `-t` alone was
+  refused in run73). Share of the thread's own CPU time:
+  - Handling the game's draws (`sink_end`, inclusive) 54%: removing repeated vertices
+    (`rsx_vertex_remap_build`) 13.3%, the texture checks (`sink_bind_textures` 13.3%, of it the full
+    hash `eng_texture_content_hash` 7.7% and the sparse one 3.2%), the Vulkan draw (`vk_eng_draw`)
+    11.0%, converting vertices (`rsx_vertex_fetch_many` and what it calls) 7.6%.
+  - Presenting (`vk_eng_present`) 30%: `vk_present_window` 18.8% (of it `vkQueuePresentKHR` 13%, nearly
+    all Android's buffer queue), the frame's submission without a wait 6.9%.
+  - Reading the command stream itself (`cellGcm_rsx_process_fifo`, own) 5.9%.
+  - The prediction written before it (memory copies) was wrong: the library time is mostly `__ioctl`
+    (8.9%), the driver's calls into the kernel at submission and present; `memmove` is 3.0%.
+- Two cheaper versions with the same results (pack S = pack R + these, NOT yet run in the game):
+  - `rsx_vertex_remap_build` (`libs/video/rsx_vertex_compact.c`, now in the patch): a draw whose
+    references share one base index and whose vertex ids span at most 4 times its length plus 1,024
+    uses a table indexed by (id - lowest id) instead of the hash table: the same unique list in the
+    same order, the same occurrence map. Anything else takes the hash path as before.
+  - `eng_texture_content_hash` (`libs/video/rsx_draw_engine.c`): four FNV chains over interleaved
+    words instead of one, combined with rotations. Its value is only compared with its own earlier
+    value, so changing the function changes nothing else; a changed word still changes the result.
+  - Checked on the phone, outside the game (`walkertest`, NDK, static): 20,000 random draws (one base
+    or a few, narrow and wide ranges, repeats, 1 to 60,000 references) give the same results old and
+    new, and a copy with one deliberate error differs in 2,677 of them; every single-byte change tried
+    (2,095, sizes 1 byte to 64 KB) changes the hash. Timed on cores 0-3: a draw of 30,000 references
+    over 9,000 vertices 172 -> 76 us; a 64 KB hash 9.2 -> 2.9 us. ninja built it, no new warning.
+  - The run, written before it: run74's settings and profile again (unattended, the replay, 20 s of
+    `rsx render` from 110 s). Predicted: `rsx_vertex_remap_build` under 7% of the thread (13.3) and
+    `eng_texture_content_hash` under 3% (7.7); the thread's share of a core on the course (`[cpu]`
+    `rsx render`) about a tenth lower; the course's frame rate a little higher, which one run's
+    spread may hide (the replay drifts, so seconds do not line up between runs).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

@@ -678,7 +678,7 @@ index 53bbaf8..ded6a9e 100644
  /* Old / non-_2 variants from earlier SDK builds — same semantics. */
  s32 cellSaveDataAutoSave(u32 version, const char* dirName,
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a6..82d534f 100644
+index f8a97a6..5924d59 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -40,8 +40,18 @@ extern u32 ppu_vm_size;
@@ -759,7 +759,42 @@ index f8a97a6..82d534f 100644
      /* The texture covers the top-left tex_w x tex_h of the zeta. The host
       * depth target is at least canvas-sized (eng_zdepth_get), so a 128x160
       * shadow map lives in the corner of a 1280x720 image; resolving all of it
-@@ -3093,6 +3137,23 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -1443,17 +1487,29 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+     if (rsx_tiling_active()) rsx_tiling_footprint(location, offset, span, &offset, &span);
+     const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
+     if (!src) { *readable = 0; return 0; }
+-    u64 hash = 1469598103934665603ull;
++    /* Four FNV chains over interleaved words, so the multiplies do not wait on each other
++     * (one chain was bound by the multiply's latency: 7.7% of the renderer thread on SSX's
++     * first course). Still a mutation detector: a changed word changes its own chain, and
++     * the chains are combined so that a change in any one of them changes the result. */
++    const u64 P = 1099511628211ull;
++    u64 h0 = 1469598103934665603ull, h1 = h0 ^ 1u, h2 = h0 ^ 2u, h3 = h0 ^ 3u;
+     u32 i = 0;
++    for (; i + 32 <= span; i += 32) {
++        u64 w[4];
++        memcpy(w, src + i, sizeof w);
++        h0 = (h0 ^ w[0]) * P;
++        h1 = (h1 ^ w[1]) * P;
++        h2 = (h2 ^ w[2]) * P;
++        h3 = (h3 ^ w[3]) * P;
++    }
+     for (; i + 8 <= span; i += 8) {
+         u64 word;
+         memcpy(&word, src + i, sizeof(word));
+-        hash ^= word;
+-        hash *= 1099511628211ull;
++        h0 = (h0 ^ word) * P;
+     }
+-    for (; i < span; i++) { hash ^= src[i]; hash *= 1099511628211ull; }
++    for (; i < span; i++) h0 = (h0 ^ src[i]) * P;
+     *readable = 1;
+-    return hash;
++    return h0 ^ (h1 << 17 | h1 >> 47) ^ (h2 << 31 | h2 >> 33) ^ (h3 << 47 | h3 >> 17);
+ }
+ 
+ /* The cheap per-frame change check: 64 bytes out of every 2 KB, plus the
+@@ -3093,6 +3149,23 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              }
              const u32 conv = eng_zdepth_as_color((u32)zsrc, &t);
              if (conv) { textures[u] = conv; continue; }
@@ -783,7 +818,7 @@ index f8a97a6..82d534f 100644
              if (eng_zdepth_to_guest((u32)zsrc)) {
                  textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                                 t.width, t.height, t.mipmaps, t.pitch,
-@@ -3225,13 +3286,41 @@ static struct {
+@@ -3225,13 +3298,41 @@ static struct {
      char first[2048];
  } s_pd;
  
@@ -826,7 +861,7 @@ index f8a97a6..82d534f 100644
          snprintf(path, sizeof path, "%s/draws.txt", s_pd.dir);
          s_pd.draws_log = fopen(path, "w");
      }
-@@ -3386,15 +3475,7 @@ static void pd_close_pass(void)
+@@ -3386,15 +3487,7 @@ static void pd_close_pass(void)
      fflush(s_pd.index);
      s_pd.pass++;
      s_pd.open = 0;
@@ -843,7 +878,7 @@ index f8a97a6..82d534f 100644
  }
  
  /* PS3RECOMP_ENG_POLY_OFFSET=0: draw without the guest's polygon offset (the
-@@ -3495,7 +3576,8 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3495,7 +3588,8 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
              }
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
@@ -853,7 +888,7 @@ index f8a97a6..82d534f 100644
              t.remap & 0xFFFFu, t.wrap >> 28, src);
      }
  }
-@@ -3506,6 +3588,15 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3506,6 +3600,15 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
  static void pd_present(u32 presented)
  {
      if (s_pd.state == 0) pd_capturing();
@@ -869,7 +904,7 @@ index f8a97a6..82d534f 100644
      if (s_pd.state == 1 && !s_pd.after_s && g.guest_draws >= s_pd.min_draws) {
          if (pd_open_index())
              fprintf(s_pd.index, "frame %u (after a frame of %u guest draws)\n",
-@@ -3521,6 +3612,7 @@ static void pd_present(u32 presented)
+@@ -3521,6 +3624,7 @@ static void pd_present(u32 presented)
          fprintf(s_pd.index, "present%03u: surface %u 0x%08X, %u guest draws\n",
                  s_pd.pass, presented, g.surfaces[presented].offset, g.guest_draws);
          fflush(s_pd.index);
@@ -877,7 +912,7 @@ index f8a97a6..82d534f 100644
      }
  }
  
-@@ -3681,6 +3773,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3681,6 +3785,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
  
      rsx_be_render_state rs;
      rsx_draw_engine_decode_render_state(&g.rsx, &rs);
@@ -885,7 +920,7 @@ index f8a97a6..82d534f 100644
  
      rsx_dsp_viewport vp;
      rsx_dsp_get_viewport(&g.rsx, &vp);
-@@ -3897,6 +3990,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3897,6 +4002,8 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
  
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(&g.rsx, &sf);
@@ -907,6 +942,103 @@ index 5b3d235..4bd7351 100644
 +void rsx_draw_engine_capture_frame(const char* dir);
 +
  #endif /* PS3RECOMP_RSX_DRAW_ENGINE_H */
+diff --git a/libs/video/rsx_vertex_compact.c b/libs/video/rsx_vertex_compact.c
+index 0695bb9..853d1e2 100644
+--- a/libs/video/rsx_vertex_compact.c
++++ b/libs/video/rsx_vertex_compact.c
+@@ -434,6 +434,67 @@ int rsx_vertex_remap_build(
+ 
+     if (count > UINT_MAX / 2u)
+         return 0;
++
++    /* The dense path. A draw's references nearly always share one base index and use
++     * vertex ids from a range not much wider than the draw, and then a table indexed by
++     * (id - lowest id) does what the hash table below does without hashing or probing:
++     * the same unique list, in the same order of first use, and the same occurrence map
++     * (the renderer thread spent 13% of its time in this function on SSX's first
++     * course). Anything else, or a table that cannot be had, takes the hash path. */
++    if (count >= 16u) {
++        const u32 base = refs[0].base_index;
++        u32 lo = refs[0].vertex_id, hi = lo;
++        int same_base = 1;
++        for (u32 i = 1; i < count; i++) {
++            const u32 v = refs[i].vertex_id;
++            lo = v < lo ? v : lo;
++            hi = v > hi ? v : hi;
++            same_base &= refs[i].base_index == base;
++        }
++        const u64 span = (u64)hi - lo + 1u;
++        if (same_base && span <= (u64)count * 4u + 1024u && span <= (1u << 24)) {
++            int ready = 1;
++            if (span > remap->dense_capacity) {
++                u32* const value = (u32*)realloc(remap->dense_value, (size_t)span * sizeof(u32));
++                if (value) remap->dense_value = value;
++                u32* const gen = value ? (u32*)realloc(remap->dense_generation, (size_t)span * sizeof(u32)) : NULL;
++                if (gen) {
++                    remap->dense_generation = gen;
++                    memset(gen, 0, (size_t)span * sizeof(u32));
++                    remap->dense_capacity = (u32)span;
++                    remap->dense_gen = 0u;
++                } else {
++                    ready = 0;      /* the old table, if any, is still whole: the hash path */
++                }
++            }
++            if (ready) {
++                if (++remap->dense_gen == 0u) {
++                    memset(remap->dense_generation, 0, (size_t)remap->dense_capacity * sizeof(u32));
++                    remap->dense_gen = 1u;
++                }
++                const u32 gen = remap->dense_gen;
++                u32* const dv = remap->dense_value;
++                u32* const dg = remap->dense_generation;
++                u32 unique = 0;
++                for (u32 occurrence = 0; occurrence < count; occurrence++) {
++                    const rsx_vertex_ref ref = refs[occurrence];
++                    const u32 d = ref.vertex_id - lo;
++                    if (dg[d] != gen) {
++                        dg[d] = gen;
++                        dv[d] = unique;
++                        refs[unique] = ref;
++                        remap->occurrence_to_unique[occurrence] = unique;
++                        unique++;
++                    } else {
++                        remap->occurrence_to_unique[occurrence] = dv[d];
++                    }
++                }
++                *unique_count = unique;
++                return 1;
++            }
++        }
++    }
++
+     u32 slot_capacity = 16u;
+     const u32 required_slots = count * 2u;
+     while (slot_capacity < required_slots) {
+@@ -501,6 +562,8 @@ void rsx_vertex_remap_destroy(rsx_vertex_remap* remap)
+         return;
+     free(remap->occurrence_to_unique);
+     free(remap->slots);
++    free(remap->dense_value);
++    free(remap->dense_generation);
+     memset(remap, 0, sizeof(*remap));
+ }
+ 
+diff --git a/libs/video/rsx_vertex_compact.h b/libs/video/rsx_vertex_compact.h
+index fe3e194..2b4aa1c 100644
+--- a/libs/video/rsx_vertex_compact.h
++++ b/libs/video/rsx_vertex_compact.h
+@@ -44,6 +44,11 @@ typedef struct rsx_vertex_remap {
+     rsx_vertex_remap_slot* slots;
+     u32 slot_capacity;
+     u32 generation;
++    /* The dense path (rsx_vertex_remap_build): a table indexed by vertex id - lowest id. */
++    u32* dense_value;
++    u32* dense_generation;
++    u32 dense_capacity;
++    u32 dense_gen;
+ } rsx_vertex_remap;
+ 
+ typedef struct rsx_vertex_fetch_attr {
 diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
 index 6f32585..dedf488 100644
 --- a/libs/video/rsx_vulkan_backend.c

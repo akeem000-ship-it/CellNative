@@ -2633,6 +2633,34 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     is the next thing to profile.
   - What would show the trace wrong: blocks read far from 188 a second, or written ahead plus nothing written not
     adding up to the blocks read.
+- The two trace runs (9 December 06:03 and 06:08; pack Z9; unattended, 240 s each, no fault; run101 muted from a start
+  at skin 25.6 C, run102 with sound from skin 35.8 C, a person touched the screen once at 135 s). Scored:
+  - SPU PUTs into the ring: 0 in both, in every second, while run102's `[audio-feed]` had 59 to 62 blocks with sound a
+    second on the course. Predicted about one PUT a block: WRONG. Both of the SPU's transfer paths go through the hooked
+    `mfc_do_transfer`, so the PPU writes the ring (EA's audio thread copies each mixed block into the port). The trace's
+    write side as built saw nothing; its lines say "188 never written" every second, which is the hook's blindness, not
+    the game. The read side and the device queue were measured.
+  - The device queue: 2.5 to 2.6 blocks at a submit on average, and found empty at 95 (run101) and 128 (run102)
+    submits in 236 s, in 52 and 71 of the seconds. Predicted never empty: WRONG, but small: about one block of the
+    device's own silence every two to three seconds, against about 118 blocks a second the game does not deliver.
+    Item 4 of the review (more headroom on the Android side) is a real second cause, and a small one.
+  - The muted run (item 3): EA's Layer 3 decoder ran 2.00 jobs a block in both runs' windows, sound jobs 151 to 152 a
+    block muted against 147 to 154, and the game's own mixer finished (`spudac` jobs) 63 to 76 blocks a second on the
+    course muted against 72 with sound. As predicted: the volume is applied after decoding, nothing on the chain gets
+    lighter, and the decoder is not singled out by it.
+  - So the producer side is measured without the ring: the game finishes about 70 blocks of 188 a second on the course
+    (the `spudac` count in a timeline window), with sound or without. Whether the missing blocks are written late or
+    skipped is still open.
+- The trace by looking (pack Z10 = Z9 + this, compiled, NOT yet run): with `AUDIO_TRACE=1` the mixer also looks at
+  every slot of the ring at each of its ticks (5.3 ms) and notes when sound first appears in it, so the write side is
+  seen whoever writes, to one block's time; a block written silent cannot be told from one not written. A second line a
+  second, `[audio-trace] N s, by looking at the ring each block: ...`: blocks read with sound and how long before their
+  turn the sound was first seen; blocks that had sound only after their turn (late, by how much); blocks that never had
+  sound.
+  - Its run, written before it: run102's settings (N34B, sound, the `course1` snapshot). On the course: read with sound
+    about as `[audio-feed]` (60 to 80 a second); of the rest, never more than late (the game skips ahead when its lead
+    is used up), late under a quarter; sound first seen 5 to 60 ms before its turn. If late is most of them, the
+    game writes every block and only late, and a longer device-side lead would turn late blocks into heard ones.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

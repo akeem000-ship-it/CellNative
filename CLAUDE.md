@@ -2536,6 +2536,44 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     calls, channel operations and exits), so the compiler can hold them in host registers. Estimated, not measured:
     a large share of those loads and stores go, and the sound programs might run two or more times faster. It is a
     change to every lifted program and needs its own test against the current lift before any run.
+- Register promotion, tried at the desk (9 December, nothing run): a pass over the lifted C that gives each
+  function a local for each SPU register it names (stored back before every call, channel operation and exit,
+  loaded again after) made the code twice as long, not shorter: `spuresample@1108` 4,427 ARM instructions to 9,130,
+  2,711 stack references against 113. clang splits each `u128` (a union) local into 64-bit halves and spills most
+  of them (an SPU function names 78 to 128 registers, ARM has 32 vector registers). `__restrict` on the lifted
+  functions' `ctx` (a local-store write cannot change a register) changed nothing either. Dropped; the pass is in the
+  session's scratchpad only (`spu_promote.py`).
+- What the hot functions really spend, read from run99's samples by instruction (`inner_loops.py` and the
+  disassembly of the run's own `libmain.so` with line numbers, in the scratchpad):
+  - The integer-to-float conversions `spu_cuflt`, `spu_csflt` and `spu_cfltu` were the scalar references on ARM64
+    (a loop over the four lanes, a leading-zero count and a 128-bit shift each); x86 had vector versions. The
+    resampler's main loop (`spuresample@1108`, 165 SPU instructions, eight output samples a pass) converts eight
+    vectors a pass: those eight inner loops were 20% of its samples.
+  - The job kernel's function `0x3F8C8` (10.3% of an SPU thread's cycles in run99, as much as the game's biggest
+    job) is nearly all the table scan (`spu_jm_scan.h`, the per-entry loop). On the course the kernels scan about
+    90,000 times a second for about 20,000 job claims.
+- Two cheaper versions with the same results (pack Z8 = pack Z7 + these, compiled into the build tree, NOT yet run):
+  - `spu_cfltu`, `spu_csflt`, `spu_cuflt` four lanes at a time with NEON, in integer arithmetic (the rounding mode
+    does not enter), in `runtime/spu/spu_helpers.h`. Checked on the phone (`runtime/spu/tests/test_spu_cvt_neon.c`):
+    9,216,000 vectors at every i8 from 0 to 255, random words and edge values, in the default FPCR and in
+    round-toward-zero with flush-to-zero: 0 differ from the references; a copy with one deliberate fault differs 155
+    times.
+  - The table scan four entries at a time with NEON (`vld2q`: the four first words and the four second words), both
+    tests without a branch; only entries that pass both run the loop's body, as before. Checked on the phone with
+    `test_spu_jm_scan.c` (20,000 random tables against the lifted loop, all registers and local store): 0 failures;
+    a copy with a deliberate fault fails 3,487 times. Timed on cores 0-3, a table of 1,024 entries with 0 to 80% of
+    them taken by other SPUs: 866 to 1,024 ns a scan before, 289 to 412 ns now.
+  - The run, written before it: unattended, N33 (the course, timeline windows at 130 and 150 s), simpleperf on spu1
+    over both windows, compared with run98 and run99 in CPU cycles (they do not move with the clock):
+    - `spu_func_0003F8C8` under 5% of spu1's cycles (run99 10.3%); `[spu-jm-scan]` as before (scans the faster way,
+      0 left to the lifted loop).
+    - `spuresample@1108`'s cycles per resampler job 15 to 25% lower; `spu_csflt` (0.4% as a leaf of its own) gone
+      from the profile.
+    - Sound on the course: no prediction (one run against another, and the chain is held by its hops); a gain under
+      10% could not be told from the spread.
+    - What would show it wrong: a crash or a hang; sound that is noise or silent where it was not (a conversion
+      wrong: `[audio-peak]` 0.0000 throughout, or `[audio-feed]` far under run99's); jobs not claimed (a scan that
+      misses a job: `[spu-jobs]` claims far under run99's 156 to 207 thousand in 10 s on the course).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

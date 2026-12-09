@@ -12637,10 +12637,65 @@ index 0000000..cc8a2ef
 +int mainCRTStartup(void) { return run_all(); }
 +#endif
 diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
-index 34c6c75..6113bac 100644
+index 34c6c75..ef8cf51 100644
 --- a/runtime/spu/spu_helpers.h
 +++ b/runtime/spu/spu_helpers.h
-@@ -2535,4 +2535,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
+@@ -1875,9 +1875,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
+     r = vbicq_u32(r, vceqzq_u32(e));
+     u128 out; memcpy(&out, &r, 16); return out;
+ }
+-static inline u128 spu_cfltu(u128 a, int i8)   { return spu_cfltu_ref(a, i8); }
+-static inline u128 spu_csflt(u128 a, int i8)   { return spu_csflt_ref(a, i8); }
+-static inline u128 spu_cuflt(u128 a, int i8)   { return spu_cuflt_ref(a, i8); }
++/* cfltu, csflt and cuflt four lanes at a time, in integer arithmetic (the FPCR's rounding mode
++ * does not enter), as the x86 versions above do. They were the scalar references here, a loop
++ * over the lanes with a leading-zero count and a 128-bit shift each: SSX's resampler converts
++ * eight vectors a pass of its main loop (spuresample 0x1108), its compressor and its Layer 3
++ * decoder more. test_spu_cvt_neon.c checks them against the references at every i8.
++ *
++ * cfltu: spu__cfl_lane's unsigned path. sh = be + 23 - i8, clamped to [-32, 32] so that USHL
++ * (a negative count shifts right, a count of 32 or more gives 0) does what the reference's
++ * shifts do; sh >= 9 saturates to all ones, a negative lane is 0. */
++static inline u128 spu_cfltu(u128 a, int i8) {
++    uint32x4_t x; memcpy(&x, &a, 16);
++    const uint32x4_t be = vandq_u32(vshrq_n_u32(x, 23), vdupq_n_u32(0xFFu));
++    const uint32x4_t m  = vbicq_u32(vorrq_u32(vandq_u32(x, vdupq_n_u32(0x7FFFFFu)), vdupq_n_u32(0x800000u)),
++                                    vceqzq_u32(be));
++    const int32x4_t sh  = vaddq_s32(vreinterpretq_s32_u32(be), vdupq_n_s32(23 - (i8 & 0xFF)));
++    const int32x4_t shc = vmaxq_s32(vminq_s32(sh, vdupq_n_s32(32)), vdupq_n_s32(-32));
++    uint32x4_t r = vshlq_u32(m, shc);
++    r = vorrq_u32(r, vcgtq_s32(sh, vdupq_n_s32(8)));                 /* >= 2^32: all ones */
++    r = vbicq_u32(r, vreinterpretq_u32_s32(vshrq_n_s32(vreinterpretq_s32_u32(x), 31)));  /* negative: 0 */
++    u128 out; memcpy(&out, &r, 16); return out;
++}
++/* csflt/cuflt: spu__sf_pack(sign, |v|, i8 - 155). top = 31 - clz(|v|); the significand is |v|
++ * shifted so its top bit is bit 31, its next 23 bits kept (truncation); the biased exponent is
++ * top + i8 - 28, saturated above 255 (sign | 0x7FFFFFFF) and flushed below 1; a zero lane is 0. */
++static inline uint32x4_t spu__nv_ixflt(uint32x4_t mag, uint32x4_t sign, int i8) {
++    const uint32x4_t lz = vclzq_u32(mag);
++    const uint32x4_t frac = vandq_u32(vshrq_n_u32(vshlq_u32(mag, vreinterpretq_s32_u32(lz)), 8),
++                                      vdupq_n_u32(0x7FFFFFu));
++    const int32x4_t biased = vsubq_s32(vdupq_n_s32(31 + (i8 & 0xFF) - 28), vreinterpretq_s32_u32(lz));
++    uint32x4_t r = vorrq_u32(sign, vorrq_u32(vshlq_n_u32(vreinterpretq_u32_s32(biased), 23), frac));
++    r = vbslq_u32(vcgtq_s32(biased, vdupq_n_s32(255)), vorrq_u32(sign, vdupq_n_u32(0x7FFFFFFFu)), r);
++    r = vbicq_u32(r, vcltq_s32(biased, vdupq_n_s32(1)));
++    return vbicq_u32(r, vceqzq_u32(mag));
++}
++static inline u128 spu_csflt(u128 a, int i8) {
++    int32x4_t v; memcpy(&v, &a, 16);
++    const uint32x4_t r = spu__nv_ixflt(vreinterpretq_u32_s32(vabsq_s32(v)),   /* |INT_MIN| stays 2^31 */
++                                       vandq_u32(vreinterpretq_u32_s32(v), vdupq_n_u32(0x80000000u)), i8);
++    u128 out; memcpy(&out, &r, 16); return out;
++}
++static inline u128 spu_cuflt(u128 a, int i8) {
++    uint32x4_t v; memcpy(&v, &a, 16);
++    const uint32x4_t r = spu__nv_ixflt(v, vdupq_n_u32(0), i8);
++    u128 out; memcpy(&out, &r, 16); return out;
++}
+ #else
+ static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
+ static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }
+@@ -2535,4 +2577,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
  static inline u128 spu_fsmb(u128 a) { return spu_fsmb_ref(a); }
  #endif
  
@@ -12650,10 +12705,10 @@ index 34c6c75..6113bac 100644
  #endif /* SPU_HELPERS_H */
 diff --git a/runtime/spu/spu_jm_scan.h b/runtime/spu/spu_jm_scan.h
 new file mode 100644
-index 0000000..2bfdc33
+index 0000000..dc7caae
 --- /dev/null
 +++ b/runtime/spu/spu_jm_scan.h
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,173 @@
 +/* spu_jm_scan.h -- a faster run of the job kernel's job-table scan, with the same result.
 + *
 + * EA's SPU job kernel (SSX, BLUS30849; LS 0x3F8F8..0x3F938) looks for the next job by walking its
@@ -12690,6 +12745,9 @@ index 0000000..2bfdc33
 +
 +#include "spu_context.h"
 +#include <string.h>
++#if defined(__aarch64__) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
 +
 +extern int g_spu_jm_scan;                                    /* -1 not read yet, 0 off, 1 on */
 +int spu_jm_scan_setting(void);                               /* reads SPU_JM_SCAN once */
@@ -12731,6 +12789,22 @@ index 0000000..2bfdc33
 +    ctx->gpr[3] = spu_selb(ctx->gpr[5], ctx->gpr[3], ctx->gpr[2]);
 +}
 +
++/* One entry of the scan: skip it, note it as passing the first test, or run the body for it.
++ * Returns 1 at the last entry that passes both tests (it is run after the loop). */
++static inline int spu_jm_scan_entry(spu_context* ctx, u128 r5_0, uint32_t a0, unsigned i, unsigned n,
++                                    uint32_t free_mark, uint32_t mask, int* last_first, unsigned* run)
++{
++    const uint32_t a = a0 + 8u * i;
++    if (spu_jm_scan_word(ctx, a, 0) == free_mark) return 0;
++    *last_first = (int)i;
++    if (!(spu_jm_scan_word(ctx, a, 1) & mask)) return 0;
++    if (i == n - 1) return 1;                /* the last entry is run below */
++    ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * i));
++    spu_jm_scan_body(ctx);
++    (*run)++;
++    return 0;
++}
++
 +static inline int spu_jm_scan_fast(spu_context* ctx)
 +{
 +    if (__builtin_expect(g_spu_jm_scan < 0, 0)) spu_jm_scan_setting();
@@ -12746,16 +12820,47 @@ index 0000000..2bfdc33
 +    const uint32_t free_mark = ctx->gpr[127]._u32[0], mask = ctx->gpr[119]._u32[0];
 +    unsigned run = 0;
 +    int last_first = -1;                     /* the last entry that passed the first test */
-+    for (unsigned i = 0; i < n; i++) {
-+        const uint32_t a = a0 + 8u * i;
-+        if (spu_jm_scan_word(ctx, a, 0) == free_mark) continue;
-+        if (!(spu_jm_scan_word(ctx, a, 1) & mask)) { last_first = (int)i; continue; }
-+        last_first = (int)i;
-+        if (i == n - 1) break;               /* the last entry is run below */
-+        ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * i));
-+        spu_jm_scan_body(ctx);
-+        run++;
++    unsigned i = 0;
++#if defined(__aarch64__) && defined(__ARM_NEON)
++    /* Four entries at a time while they lie on 8-byte boundaries inside local store, both tests
++     * without a branch: LD2 puts the four first words in one vector and the four second words in
++     * another. In the game's table many entries are neither free nor this SPU's, and the loop
++     * above then mispredicts one branch or the other entry after entry. An entry that fails either
++     * test changes nothing but "the last entry that passed the first test", which is taken from
++     * the vector; only the entries that pass both run the body, in order, as above. */
++    if (!(a0 & 7u) && (a0 & SPU_LS_MASK) + span <= SPU_LS_SIZE) {
++        const uint8_t* tab = &ctx->ls[a0 & SPU_LS_MASK];
++        const uint32x4_t fm = vdupq_n_u32(__builtin_bswap32(free_mark));   /* LS words are big-endian */
++        const uint32x4_t mk = vdupq_n_u32(__builtin_bswap32(mask));
++        static const uint32_t lane1[4] = { 1, 2, 3, 4 };
++        const uint32x4_t idx = vld1q_u32(lane1);
++        for (; i + 4u <= n; i += 4u) {
++            const uint32x4x2_t e = vld2q_u32((const uint32_t*)(const void*)(tab + 8u * i));
++            uint32x4_t used = vmvnq_u32(vceqq_u32(e.val[0], fm));            /* passes the first test */
++#ifdef SPU_JM_SCAN_BREAK_FOR_TEST
++            used = vsetq_lane_u32(0u, used, 0);                              /* a deliberate fault */
++#endif
++            const uint32_t top = vmaxvq_u32(vandq_u32(used, idx));            /* its last lane + 1 */
++            if (!top) continue;
++            last_first = (int)(i + top - 1u);
++            const uint32x4_t ours = vandq_u32(used, vtstq_u32(e.val[1], mk));  /* and the second */
++            if (!vmaxvq_u32(ours)) continue;
++            uint32_t o[4];
++            vst1q_u32(o, ours);
++            int stop = 0;
++            for (unsigned j = 0; j < 4u && !stop; j++) {
++                if (!o[j]) continue;
++                if (i + j == n - 1u) { stop = 1; break; }                     /* the last entry: below */
++                ctx->gpr[5] = spu_a(r5_0, spu_splat_u32(8u * (i + j)));
++                spu_jm_scan_body(ctx);
++                run++;
++            }
++            if (stop) { i = n; break; }
++        }
 +    }
++#endif
++    for (; i < n; i++)
++        if (spu_jm_scan_entry(ctx, r5_0, a0, i, n, free_mark, mask, &last_first, &run)) break;
 +    if (last_first >= 0 && (unsigned)last_first != n - 1) {
 +        /* $9 from it; run it only if it was not a candidate already run (a candidate's run left
 +         * $9 as it is now). A non-candidate run touches $6 and $2 only besides $9, and both are
@@ -12938,6 +13043,100 @@ index 0000000..52f21b0
 +    printf("test_spu_jm_scan: %u tables compared (%u with a job found), %u failures\n",
 +           cases, candidates, fails);
 +    return fails ? 1 : 0;
++}
+diff --git a/runtime/spu/tests/test_spu_cvt_neon.c b/runtime/spu/tests/test_spu_cvt_neon.c
+new file mode 100644
+index 0000000..b7fce89
+--- /dev/null
++++ b/runtime/spu/tests/test_spu_cvt_neon.c
+@@ -0,0 +1,88 @@
++/*
++ * The NEON spu_cfltu, spu_csflt and spu_cuflt against their scalar references
++ * (spu_cfltu_ref, spu_csflt_ref, spu_cuflt_ref in spu_helpers.h), lane for lane, at every
++ * i8 from 0 to 255.
++ *
++ * Inputs: random words; every exponent for cfltu with random fractions, signs, exponent 0 and
++ * 255; for the integer conversions 0, 1, every power of two and its neighbours, INT_MIN,
++ * INT_MAX, 0xFFFFFFFF and words with only a few low bits. Run once in the default FPCR and
++ * once with round-toward-zero plus flush-to-zero (the mode SPU_FLOAT_RZ runs lifted code in).
++ * SPU_CVT_BREAK=1 builds a copy with one deliberate fault, so the test is seen to fail.
++ *
++ * Build (on the PC for the phone, then run it there):
++ *   aarch64-linux-android30-clang -std=gnu17 -O2 -static -I include -I runtime/spu \
++ *         -o test_spu_cvt_neon runtime/spu/tests/test_spu_cvt_neon.c
++ */
++#include "spu_helpers.h"
++#include <stdio.h>
++#include <stdlib.h>
++
++static uint64_t s_rng = 0x2545F4914F6CDD1Dull;
++static uint32_t rnd(void) { s_rng ^= s_rng << 13; s_rng ^= s_rng >> 7; s_rng ^= s_rng << 17; return (uint32_t)s_rng; }
++
++static unsigned long long g_n, g_bad;
++static void cmp(const char* what, u128 got, u128 want, u128 a, int i8)
++{
++    g_n++;
++#ifdef SPU_CVT_BREAK
++    if (i8 == 200 && (a._u32[0] & 0xFFu) == 7) got._u32[0] ^= 1;
++#endif
++    if (!memcmp(&got, &want, 16)) return;
++    if (g_bad++ < 10)
++        for (int i = 0; i < 4; ++i)
++            if (got._u32[i] != want._u32[i])
++                fprintf(stderr, "FAIL %s i8=%d lane %d a=%08X got=%08X want=%08X\n", what, i8, i,
++                        a._u32[i], got._u32[i], want._u32[i]);
++}
++
++static uint32_t edge_int(void)
++{
++    const uint32_t r = rnd();
++    const int k = (int)(rnd() & 31);
++    switch (r & 7) {
++    case 0: return (1u << k) + (rnd() % 3) - 1;            /* a power of two and its neighbours */
++    case 1: return 0u - (1u << k);                         /* negative powers of two */
++    case 2: { static const uint32_t v[] = { 0, 1, 0x7FFFFFFFu, 0x80000000u, 0x80000001u, 0xFFFFFFFFu, 0xFFFFFFu, 0x1000001u };
++              return v[rnd() % 8]; }
++    case 3: return r & ((1u << k) | ((1u << k) - 1));      /* few bits */
++    default: return r;
++    }
++}
++
++static uint32_t edge_float(void)
++{
++    const uint32_t r = rnd();
++    switch (r & 7) {
++    case 0: return r & 0x807FFFFFu;                         /* exponent 0 */
++    case 1: return r | 0x7F800000u;                         /* exponent 255 */
++    case 2: return (r & 0x807FFFFFu) | ((rnd() & 0xFFu) << 23);
++    default: return r;
++    }
++}
++
++static void run(void)
++{
++    for (int i8 = 0; i8 < 256; ++i8)
++        for (int round = 0; round < 6000; ++round) {
++            u128 a, f;
++            for (int i = 0; i < 4; ++i) { a._u32[i] = edge_int(); f._u32[i] = edge_float(); }
++            cmp("cuflt", spu_cuflt(a, i8), spu_cuflt_ref(a, i8), a, i8);
++            cmp("csflt", spu_csflt(a, i8), spu_csflt_ref(a, i8), a, i8);
++            cmp("cfltu", spu_cfltu(f, i8), spu_cfltu_ref(f, i8), f, i8);
++        }
++}
++
++int main(void)
++{
++#if defined(__aarch64__)
++    run();
++    uint64_t fpcr; __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
++    __asm__ volatile("msr fpcr, %0" :: "r"(fpcr | (3ull << 22) | (1ull << 24)));   /* RZ + FZ */
++    run();
++    __asm__ volatile("msr fpcr, %0" :: "r"(fpcr));
++#else
++    run();
++#endif
++    printf("spu_cfltu/spu_csflt/spu_cuflt NEON vs reference: %llu vectors, %llu mismatched\n", g_n, g_bad);
++    return g_bad != 0;
 +}
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
 index 4929d89..b0614bb 100644

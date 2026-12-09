@@ -5252,7 +5252,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..c568423 100644
+index 623f285..f06db90 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,9 +38,34 @@
@@ -6862,7 +6862,7 @@ index 623f285..c568423 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3267,507 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3267,576 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -7202,6 +7202,74 @@ index 623f285..c568423 100644
 +}
 +#endif
 +
++#ifndef _WIN32
++#include <sys/resource.h>
++#include <sys/syscall.h>
++#include <errno.h>
++/* SPU_SOUND_NICE=<n> (settings file; off when unset): an SPU thread that takes a sound job (a
++ * program whose name starts with "spu") runs at that nice, and one that takes any other job at
++ * the nice it had when first seen. Why: on the first course the six job kernels share four
++ * cores (the core split), and when the game's long jobs load them the sound jobs are time-sliced:
++ * run103's two timeline windows had the same sound jobs take 2 to 3 times as long (spuroute 257
++ * against 806 us a job) with every SPU thread ready and without a core 145 to 228 ms a second,
++ * and the blocks made fell from 137 to 49 a second. The game never writes a block late (run103),
++ * so a block not made in time is a block lost. SPU_SOUND_NICE_TOGGLE=<s>: off and on in turn,
++ * windows of that many seconds (off first), each change logged with its time. The nice is set only
++ * when a thread's kind of job changes. */
++static int spu_sound_nice_on(uint64_t now_ns, int* nice_out)
++{
++    static int s_mode = -1, s_nice; static uint64_t s_len, s_t0;
++    if (s_mode < 0) {
++        const char* e = getenv("SPU_SOUND_NICE"); const char* t = getenv("SPU_SOUND_NICE_TOGGLE");
++        s_nice = e && *e ? atoi(e) : 0;
++        s_len = (uint64_t)(t && atoi(t) > 0 ? atoi(t) : 0) * 1000000000ull;
++        __atomic_store_n(&s_mode, e && *e ? (s_len ? 2 : 1) : 0, __ATOMIC_RELEASE);
++        if (e && *e) fprintf(stderr, "[spu-prio] sound jobs at nice %d%s\n", s_nice, s_len ? ", in windows" : "");
++    }
++    if (!s_mode) return 0;
++    *nice_out = s_nice;
++    if (s_mode == 1) return 1;
++    uint64_t z = 0;
++    __atomic_compare_exchange_n(&s_t0, &z, now_ns, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++    const uint64_t t0 = __atomic_load_n(&s_t0, __ATOMIC_RELAXED);
++    const int on = now_ns > t0 ? (int)(((now_ns - t0) / s_len) & 1u) : 0;
++    static int s_last;
++    if (on != __atomic_exchange_n(&s_last, on, __ATOMIC_RELAXED))
++        fprintf(stderr, "[spu-prio] sound jobs at nice %d %s at %.0f s (window %llu, monotonic %llu ns)\n", s_nice,
++                on ? "ON" : "off", (now_ns - t0) / 1e9, (unsigned long long)((now_ns - t0) / s_len),
++                (unsigned long long)now_ns);
++    return on;
++}
++static void spu_job_prio(const char* name)
++{
++    static _Thread_local int t_base = 100, t_cur = 100;    /* 100: not read yet */
++    int nice = 0;
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    const int on = spu_sound_nice_on((uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec, &nice);
++    if (t_base == 100) {
++        if (!on && !getenv("SPU_SOUND_NICE")) return;
++        errno = 0; const int b = getpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid));
++        t_base = errno ? 0 : b; t_cur = t_base;
++    }
++    const int sound = on && name && name[0] == 's' && name[1] == 'p' && name[2] == 'u';
++    if (sound && t_cur != nice) {       /* the nice it has now is the one to go back to (the app may have set it since) */
++        errno = 0; const int b = getpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid));
++        if (!errno) t_base = b;
++    }
++    const int want = sound ? nice : t_base;
++    if (want == t_cur) return;
++    static unsigned s_sets, s_failed;
++    if (setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), want) != 0) {
++        if (__atomic_add_fetch(&s_failed, 1u, __ATOMIC_RELAXED) <= 3)
++            fprintf(stderr, "[spu-prio] setpriority(%d) failed: errno %d\n", want, errno);
++        return;
++    }
++    t_cur = want;
++    const unsigned n = __atomic_add_fetch(&s_sets, 1u, __ATOMIC_RELAXED);
++    if ((n & 0x3FFFu) == 0) fprintf(stderr, "[spu-prio] %u changes of an SPU thread's nice so far\n", n);
++}
++#endif
++
 +static void spu_interp_name_entry(const spu_context* ctx, uint32_t pc, char* out, size_t n);
 +static int spu_module_claim_in(spu_context* ctx, uint32_t pc, int key2, unsigned* cand);
 +static int spu_module_claim(spu_context* ctx, uint32_t pc)
@@ -7292,6 +7360,7 @@ index 623f285..c568423 100644
 +          } }
 +#ifndef _WIN32
 +        spu_hot_job_started(ctx);
++        spu_job_prio(m->name);
 +        if (PS3_FT_ON()) spu_ft_job(ctx, (unsigned)(m - s_module), base);
 +#endif
 +        spu_job_trace((unsigned)(m - s_module));
@@ -7371,7 +7440,7 @@ index 623f285..c568423 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3777,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3846,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -7403,7 +7472,7 @@ index 623f285..c568423 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3819,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3888,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -7438,7 +7507,7 @@ index 623f285..c568423 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +4175,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +4244,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -7453,7 +7522,7 @@ index 623f285..c568423 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +4211,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +4280,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -7462,7 +7531,7 @@ index 623f285..c568423 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4503,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4572,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -7471,7 +7540,7 @@ index 623f285..c568423 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4531,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4600,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -7480,7 +7549,7 @@ index 623f285..c568423 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4663,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4732,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -7494,7 +7563,7 @@ index 623f285..c568423 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4894,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4963,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -7503,7 +7572,7 @@ index 623f285..c568423 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4931,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +5000,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -7533,7 +7602,7 @@ index 623f285..c568423 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +5261,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +5330,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);

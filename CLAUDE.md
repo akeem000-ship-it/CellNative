@@ -2673,6 +2673,33 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     with sound at all. In earlier runs such seconds wrote no `[audio-feed]` line, so their medians left them out.
     Whether they are the game's own quiet parts (between music tracks) or a stall is not known; run47 had the same.
   - The device queue empty at 80 submits in 54 seconds (run101/run102: 95 and 128).
+- How serial the course's sound chain is (run103's two timeline windows, `snd_serial.py` in the scratchpad: a job from
+  its start to its SPU's next record):
+  | window | blocks a second | sound jobs' time added up | a sound job running | none running | the game's own jobs | cores 0-5 held to |
+  |---|---|---|---|---|---|---|
+  | 130 s | 137 | 670 ms a second | 515 | 485 | 210 ms a second | 76% |
+  | 150 s | 49 | 564 | 427 | 573 | 1,375 | 55% |
+  The same sound work took 2 to 3 times as long a job in the second window (`spusend` 58 against 116 us, `spuroute` 257
+  against 806, `spuhighshelfiir2` 135 against 363), and so did the blocks: 7.3 against 20.4 ms of real time each. The
+  clock explains a factor of 1.4 of it. The rest goes with the game's own jobs: six times as much of them, on the same
+  six kernels on four cores, with every SPU thread ready and without a core 145 to 228 ms a second (`[runq]`). The
+  chain runs about 1.3 sound jobs at once on average.
+- The sound jobs first (pack Z11 = Z10 + this, compiled into the build tree, NOT yet run): `SPU_SOUND_NICE=<n>`
+  (settings file; off when unset) runs an SPU thread at that nice while its job is a sound program (name starting
+  `spu`), and at its own nice otherwise; `SPU_SOUND_NICE_TOGGLE=<s>` alternates off and on in windows (off first), each
+  change logged as `[spu-prio] ... ON/off at T s (window W, monotonic N ns)`. `spu_job_prio` in
+  `runtime/spu/spu_channels.c`, called at each claim; the nice changes only when a thread's kind of job does.
+  - The run, written before it: unattended, N34B (`AUDIO_TRACE=1`, timeline windows at 130 and 150 s) plus
+    `SPU_SOUND_NICE=-10`, `SPU_SOUND_NICE_TOGGLE=20`. Read on the course, "on" seconds against the "off" seconds of the
+    windows beside them, the first 2 s of each window left out: blocks read with sound a second (`[audio-trace] ... by
+    looking`), and the frame rate.
+  - Predicted if time-slicing among the kernels is what stretches the sound jobs: 15 to 40% more blocks with sound a
+    second in "on" windows; in a timeline window that falls in an "on" window, the sound jobs' time a job nearer the
+    130 s window's than the 150 s one's at a like load of the game's own jobs.
+  - The cost to watch: the game's own jobs wait instead (skinning, animation): the frame rate in "on" windows more than
+    5% under the "off" ones, or the game's simulation slowing.
+  - What would show it wrong: "on" within the spread of "off" (run96: nice did not move the hand-out threads' waits;
+    the kernels may be the same), or `setpriority` refused.
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

@@ -2487,6 +2487,25 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     larger than this); if the cycle falls as predicted, the index becomes the default it already is.
   - What would show it wrong: any `DIFFERS` line (a wrong function served: stop and fix), or `spu_lookup` as high in
     the index window (then the time is not the walk).
+- The lookup by (address, image) in windows, run (9 December 04:58, run99, pack Z7, unattended, N33 +
+  `SPU_LOOKUP_EXACT_TOGGLE=20`, simpleperf on spu1; 155 course seconds, no fault). The log's monotonic times put the
+  130 s timeline window in a walk window and the 150 s one in an index window. Scored:
+  - No `DIFFERS` line. The count line (every 65,536 checks) never came, so fewer than about 4 million lookups of the
+    index were made in its windows and how many were checked is not known. Checked at the desk as well: the index's
+    code, taken from the file as it is, against a plain walk over 20 random registries (up to 400 images and 200,000
+    functions, image 0 entries among them, many at the same addresses), 4,000,000 lookups on the phone, 0 differed;
+    a copy that ignores image 0 entries differs in 791,822 (`exacttest/t.c` in the scratchpad).
+  - `spu_lookup` in spu1's modifier jobs: 1.7% of the samples in the index window (597 samples) against 17% in the walk
+    window (35 samples) and 11 to 12% in run98. Predicted under 2%: held.
+  - The modifier cycle (median, one start to the next on a kernel): 32.3 us in the index window against 32.0 in the
+    walk window. Predicted 10 to 15% shorter: WRONG as measured. The index window ran at a lower clock limit
+    (cores 0-5 held to 43 to 49% against 49 to 61%), and the cycle swings from 24 to 33 us between windows of runs
+    without any change, so a 10% effect cannot be read from one pair of windows. Every SPU's modifier job took 35 to
+    42 us of wall time on average in all four windows of run98 and run99.
+  - The modifier jobs run on a core all through (samples over the segments' wall time about 100%, against 1% in
+    naps): their wall time is CPU time on the SPU thread, so a cut in their CPU is a cut in the chain; it is the
+    reading of it that is too coarse here.
+  - The index stays on (the default): it gives the walk's answer and takes the lookups out of the profile.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

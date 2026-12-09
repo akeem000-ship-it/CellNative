@@ -4774,10 +4774,98 @@ index 14e411e..82cfc7a 100644
                if (t < PS3_HLE_INFLIGHT_MAX) g_hle_inflight[t] = g_ctx[i].name; }
              g_ctx[i].fn(ctx);
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 341b710..aa39932 100644
+index 341b710..dc1249b 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
-@@ -1699,8 +1699,24 @@ static void pt_restore(uint32_t addr) { for (int i=0;i<g_pt_n;i++) if (g_pt_addr
+@@ -1118,8 +1118,87 @@ extern "C" void ppu_resv_break_line(uint32_t ea)
+     }
+ }
+ static inline volatile LONG* resv_slot(uint64_t ea) { return &g_resv_locks[((uint32_t)ea >> 4) & (PPU_RESV_LOCKS - 1)]; }
++#if defined(__linux__)
++/* The slot lock parks (Linux and Android). It was a bare spin, and its holder can block
++ * inside it: a store-conditional on a line an SPU has reserved takes the lock-line lock with
++ * the slot lock held, and that lock parks on a mutex after 20 us (spu_coherency.c, for the
++ * same reason). Every other PPU thread that wanted the slot then spun on a full core until
++ * the holder ran again -- on the cores the holder, or the lock-line lock's own holder,
++ * needed. SSX on the first course (run106): 85 to 98% of the PPU job threads' samples in
++ * the stretches where no SPU job ran were in this spin, inside the job queue's insert
++ * (func_00830F04), and those stretches were 5 to 14% of the time, up to 28 ms each.
++ *
++ * Drepper's mutex on the slot word: 0 free, 1 held, 2 held with waiters. A free slot is
++ * taken with one compare-exchange, as before; a held one is retried for up to 20 us with
++ * spaced attempts, then the waiter sleeps on the word (FUTEX_WAIT, at most 2 ms a time as a
++ * net). Unlock wakes one sleeper only when the word said there are any.
++ * PPU_RESV_PARK=0 keeps the plain spin; PPU_RESV_PARK_TOGGLE=<s> alternates the plain spin
++ * and the park in windows of that many seconds from the first contended lock (spin first),
++ * each change logged with its monotonic time. */
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <time.h>
++static unsigned long long s_resv_parks, s_resv_spins;
++static inline uint64_t resv_now_ns(void)
++{
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++}
++static int resv_park_on(uint64_t now)
++{
++    static int s_mode = -1; static int s_win_s = 0; static uint64_t s_t0 = 0; static int s_last = -1;
++    if (s_mode < 0) {
++        const char* e = getenv("PPU_RESV_PARK"); const char* t = getenv("PPU_RESV_PARK_TOGGLE");
++        s_win_s = t ? atoi(t) : 0;
++        s_mode = (e && e[0] == '0') ? 0 : 1;
++        fprintf(stderr, "[ppu-resv] the reservation slot lock %s\n",
++                s_win_s > 0 ? "spins and parks in turn, in windows" : s_mode ? "parks after a 20 us spin" : "spins (PPU_RESV_PARK=0)");
++    }
++    if (s_win_s <= 0) return s_mode;
++    uint64_t t0 = __atomic_load_n(&s_t0, __ATOMIC_RELAXED);
++    if (!t0) { uint64_t z = 0; __atomic_compare_exchange_n(&s_t0, &z, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); t0 = __atomic_load_n(&s_t0, __ATOMIC_RELAXED); }
++    const int w = (int)((now - t0) / (uint64_t)s_win_s / 1000000000ull);
++    const int on = w & 1;
++    if (__atomic_exchange_n(&s_last, w, __ATOMIC_RELAXED) != w)
++        fprintf(stderr, "[ppu-resv] the slot lock %s at %d s (window %d, monotonic %llu ns); so far %llu parks, %llu waits spun out\n",
++                on ? "PARKS" : "spins", w * s_win_s, w, (unsigned long long)now,
++                (unsigned long long)__atomic_load_n(&s_resv_parks, __ATOMIC_RELAXED),
++                (unsigned long long)__atomic_load_n(&s_resv_spins, __ATOMIC_RELAXED));
++    return on;
++}
++static inline int resv_cas01(volatile LONG* L)
++{
++    LONG z = 0;
++    return __atomic_compare_exchange_n((LONG*)L, &z, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
++}
++static void __attribute__((noinline)) resv_lock_slow(volatile LONG* L)
++{
++    const uint64_t now = resv_now_ns();
++    if (!resv_park_on(now)) {
++        __atomic_add_fetch(&s_resv_spins, 1, __ATOMIC_RELAXED);
++        for (;;) { while (__atomic_load_n(L, __ATOMIC_RELAXED)) YieldProcessor(); if (resv_cas01(L)) return; }
++    }
++    const uint64_t give_up = now + 20000u;
++    for (unsigned backoff = 16;; backoff = backoff < 1024u ? backoff * 2u : backoff) {
++        for (unsigned i = 0; i < backoff; ++i) YieldProcessor();
++        if (!__atomic_load_n(L, __ATOMIC_RELAXED) && resv_cas01(L)) return;
++        if (resv_now_ns() >= give_up) break;
++    }
++    __atomic_add_fetch(&s_resv_parks, 1, __ATOMIC_RELAXED);
++    const struct timespec net = { 0, 2000000 };
++    while (__atomic_exchange_n((LONG*)L, 2, __ATOMIC_ACQUIRE) != 0)
++        syscall(SYS_futex, (int*)L, FUTEX_WAIT_PRIVATE, 2, &net, nullptr, 0);
++}
++static inline void resv_lock(volatile LONG* L)   { if (!resv_cas01(L)) resv_lock_slow(L); }
++static inline void resv_unlock(volatile LONG* L)
++{
++    if (__atomic_exchange_n((LONG*)L, 0, __ATOMIC_RELEASE) == 2)
++        syscall(SYS_futex, (int*)L, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
++}
++#else
+ static inline void resv_lock(volatile LONG* L)   { while (_InterlockedExchange(L, 1)) { while (*L) YieldProcessor(); } }
+ static inline void resv_unlock(volatile LONG* L) { _InterlockedExchange(L, 0); }
++#endif
+ static inline void ppu_resv_break(uint64_t addr)   /* MUST hold g_resv_lock */
+ {
+     /* Opt-in skip (see ppu_resv_open_note). The caller's own reservation is the
+@@ -1699,8 +1778,24 @@ static void pt_restore(uint32_t addr) { for (int i=0;i<g_pt_n;i++) if (g_pt_addr
  #endif
  /* Stack of currently-executing indirect-call (vtable) targets on this thread, so a
   * write hook can name the virtual method that is running when it writes a value. */
@@ -4804,7 +4892,7 @@ index 341b710..aa39932 100644
  /* Nesting depth of ps3_indirect_call on this host thread (the recursion guard
   * in ps3_indirect_call_impl). A host coroutine that runs guest code and ends by
   * switching away from inside an indirect call never unwinds its frames, so one
-@@ -1710,7 +1726,6 @@ static PPU_THREAD_LOCAL int      g_vcall_sp = 0;
+@@ -1710,7 +1805,6 @@ static PPU_THREAD_LOCAL int      g_vcall_sp = 0;
   * switches away and restoring it when it switches back; threads that never
   * switch keep using their thread-local count. The vcall stack pointer leaks
   * the same way. */
@@ -4812,7 +4900,7 @@ index 341b710..aa39932 100644
  extern "C" int* ps3_ppu_dispatch_depth_slot(void) { return &g_dispatch_depth; }
  extern "C" int* ps3_ppu_vcall_sp_slot(void) { return &g_vcall_sp; }
  
-@@ -1818,11 +1833,54 @@ static inline void ppu_null_read_report(uint32_t a, int width, void* ra)
+@@ -1818,11 +1912,54 @@ static inline void ppu_null_read_report(uint32_t a, int width, void* ra)
      fflush(stderr);
  }
  
@@ -4867,7 +4955,7 @@ index 341b710..aa39932 100644
  static struct VmInlineInit {
      VmInlineInit() {
          static const char* const vars[] = {
-@@ -2260,6 +2318,13 @@ void flow_lookup_alloc(unsigned int p) {
+@@ -2260,6 +2397,13 @@ void flow_lookup_alloc(unsigned int p) {
  
  /* Cross-fragment trampoline pointer (matches the lifted header's TLS decl). */
  extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
@@ -4881,7 +4969,7 @@ index 341b710..aa39932 100644
  
  /* Per-thread active guest context, for the crash handler to report the guest PC
   * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
-@@ -2367,9 +2432,7 @@ static ppu_fn ppu_lookup(uint32_t a);
+@@ -2367,9 +2511,7 @@ static ppu_fn ppu_lookup(uint32_t a);
   * count they were found under; any later registration retires them. */
  static ppu_fn ppu_lookup_icall(uint32_t a)
  {
@@ -4892,7 +4980,7 @@ index 341b710..aa39932 100644
      const uint32_t gen = __atomic_load_n(&g_fn_gen, __ATOMIC_ACQUIRE);
      if (s.fn && s.addr == a && s.gen == gen) return s.fn;
      ppu_fn fn = ppu_lookup(a);
-@@ -2577,6 +2640,209 @@ extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag)
+@@ -2577,6 +2719,209 @@ extern "C" void ppu_dump_guest_stack(ppu_context* ctx, const char* tag)
      fprintf(stderr, "%s\n", gs);
  }
  
@@ -5102,7 +5190,7 @@ index 341b710..aa39932 100644
  /* Allocation-size probe (temporary, LBP resource-loader OOM). Hooked at the
   * aligned allocator func_004C22D0 entry. Fires only when the requested size is
   * insane (>= 0x40000000 or in the 0xD0000000 stack window = a pointer passed as
-@@ -2746,8 +3012,6 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
+@@ -2746,8 +3091,6 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
  
  /* ps3_indirect_call_to: dispatch to an explicit guest target with CTR left as
   * the guest had it (b<cond>lrl branches through LR; CTR must not change). */
@@ -5111,7 +5199,7 @@ index 341b710..aa39932 100644
  extern "C" void ps3_indirect_call(ppu_context* ctx);
  extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target)
  {
-@@ -3078,12 +3342,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3078,12 +3421,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
          if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
          g_vcall_sp++;
          fn(ctx);
@@ -5125,7 +5213,7 @@ index 341b710..aa39932 100644
          if (g_vcall_sp > 0) g_vcall_sp--;
          /* PPU_RETWATCH=<hex>: catch the first vcall(s) whose RETURN value (r3)
           * equals this, pinning the exact virtual method that produces the poison. */
-@@ -3357,6 +3616,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
+@@ -3357,6 +3695,8 @@ extern "C" void ppu_unlifted_stub(uint64_t addr, ppu_context* ctx)
          logged++;
      }
  }
@@ -5134,7 +5222,7 @@ index 341b710..aa39932 100644
  
  /* The real lv2 syscall table (runtime/syscalls/lv2_register.c). */
  extern "C" int lv2_try_syscall(ppu_context* ctx);
-@@ -3463,10 +3724,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3463,10 +3803,11 @@ extern "C" void lv2_syscall(ppu_context* ctx)
      switch (num) {
      case 352: {   /* sys_memory_get_user_memory_size(sys_memory_info_t* info)
                     * info = { u32 total_user_memory; u32 available_user_memory } */
@@ -5150,7 +5238,7 @@ index 341b710..aa39932 100644
          return;
      }
      case 330: {   /* sys_mmapper_allocate_address(u64 size, u64 flags,
-@@ -3996,6 +4258,46 @@ static uint32_t ppu_tls_new_block(void)
+@@ -3996,6 +4337,46 @@ static uint32_t ppu_tls_new_block(void)
      return base + 0x7000u;                      /* TLS data at r13 - 0x7000 */
  }
  
@@ -5197,7 +5285,7 @@ index 341b710..aa39932 100644
  static void ppu_thread_entry_trampoline(ppu_context* ctx)
  {
      uint32_t code = 0, toc = 0;
-@@ -4011,7 +4313,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
+@@ -4011,7 +4392,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
      }
      g_active_ctx = ctx;
      fn(ctx);
@@ -5206,7 +5294,7 @@ index 341b710..aa39932 100644
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4148,7 +4450,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+@@ -4148,7 +4529,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -5215,7 +5303,7 @@ index 341b710..aa39932 100644
      ctx.cia     = code;
      /* Save/restore g_active_ctx: this scratch ctx lives on the stack, so leaving
       * g_active_ctx pointing at it after we return leaves a DANGLING pointer once the
-@@ -4167,7 +4469,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+@@ -4167,7 +4548,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
  #endif
      g_active_ctx = &ctx;
      fn(&ctx);
@@ -5224,7 +5312,7 @@ index 341b710..aa39932 100644
      g_active_ctx = saved_active;
      return ctx.gpr[3];
  }
-@@ -4202,7 +4504,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+@@ -4202,7 +4583,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
@@ -5233,7 +5321,7 @@ index 341b710..aa39932 100644
      ctx.cia     = code;
      /* Save/restore g_active_ctx (see ppu_guest_call): the scratch ctx is stack-local,
       * so a dangling g_active_ctx after return corrupts the crash handler / diagnostics. */
-@@ -4224,7 +4526,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+@@ -4224,7 +4605,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
      } trampoline_scope;
  
      fn(&ctx);
@@ -5242,7 +5330,7 @@ index 341b710..aa39932 100644
      *result = ctx.gpr[3];
      return 1;
  }
-@@ -4413,7 +4715,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
+@@ -4413,7 +4794,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
      g_active_ctx = &ctx;
      ppu_resv_register(&ctx);   /* main/entry thread: join the reservation set too */
      fn(&ctx);

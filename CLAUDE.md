@@ -2817,6 +2817,51 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     - The cost: the SPU threads' share of a core and the process's CPU up in "on" windows (6 December: CPU 316 to 454%);
       `[spu-hot] news:` wakes far up. Frame rate: no change expected.
     - What would show the job-start ceiling wrong: starts up 30% and sound flat.
+- The broadcast in windows, run (9 December 07:53, run106, pack Z13, unattended, N36 = N34B +
+  `SPU_HOT_NEWS_BROADCAST_TOGGLE=20`, simpleperf on the threads named `ppu Job`; a cool start at skin 25.2 C; 240 s, no
+  fault, level 0 throughout). Scored against what was written before it:
+  - Job starts: the timeline's "on" window (150 s) 83,416 in 4 s against 85,242 in the "off" one (130 s); `[spu-jobs]`
+    claims on the course 176,000 in 10 s at the mean in "on" windows against 165,000 "off" (7%). Predicted 30% or more:
+    WRONG. By the rule written before it, nothing else can be read: the broadcast does not reach the kernels in a way
+    that adds job starts. It woke 1.2 sleepers a piece of news (685,000 for 565,000): at most moments the kernels were
+    already looking, not asleep.
+  - For the record: the round trip's 90th percentile 371 us "on" against 314 "off"; sound on the course 61 blocks a
+    second over sounding seconds in "on" windows against 78 "off" (each "on" window under the "off" ones beside it).
+    `SPU_HOT_NEWS_BROADCAST` stays a setting, off.
+- What the PPU job threads do while no SPU job runs (run106's profile, read with the timeline by `base_ns`;
+  `perf_holes.py` in the scratchpad): in the stretches of 2 ms or more with no job on any SPU (42 and 54 of them in the
+  two 4 s windows, 208 and 283 ms), 85 to 92% of the two job threads' samples and 78 to 96% of the proxy's are in
+  `ppu_stdcx64` and `ppu_stwcx32`, inside the guest's `func_00830F04` (the job queue's insert: a 32-bit atomic
+  decrement, then a 64-bit compare-and-swap of the queue's head) and `func_00830D40`. By instruction (addr2line on the
+  run's own `libmain.so`): 18,100 of about 20,000 such samples are in `resv_lock`'s spin
+  (`runtime/ppu/ppu_loader.cpp`), waiting for the reservation slot lock, not in failed retries.
+  - Why a slot lock is held long: a store-conditional on a line an SPU has reserved (the job queue's line, which the
+    kernels poll) takes the lock-line lock while it holds the slot lock, and the lock-line lock parks on a mutex after
+    20 us when its holder is off its core (`spu_coherency.c` was changed to park for that reason). The slot lock was a
+    bare spin: every other PPU thread that wanted the slot spun on a full core, on cores 4-7 where the PPU threads and
+    the holders run, until the holder came back.
+- The slot lock parks (pack Z14 = Z13 + this, in `runtime/ppu/ppu_loader.cpp`, in the patch; built into the tree with
+  ninja; NOT yet run in the game): on Linux and Android `resv_lock` is a futex mutex (0 free, 1 held, 2 held with
+  waiters): a free slot is taken with one compare-exchange as before, a held one is retried for up to 20 us with spaced
+  attempts, then the waiter sleeps on the word (at most 2 ms a time, as a net), and the unlock wakes one sleeper only
+  when there is one. `PPU_RESV_PARK=0` keeps the plain spin; `PPU_RESV_PARK_TOGGLE=<s>` alternates spin and park in
+  windows from the first contended lock (spin first), logged `[ppu-resv] the slot lock PARKS/spins at T s (window W,
+  monotonic N ns)`. Windows (MSVC) is unchanged.
+  - Checked on the phone, outside the game (`resvtest/t.cpp` in the scratchpad, the lock's code extracted from the file
+    as it is): 8 threads, 4 slots, 300,000 plain increments each under the lock, one holder in 1,024 sleeping 200 us
+    inside it: 2,400,000 of 2,400,000 in park mode, in spin mode and toggled; a copy whose fast path takes a slot marked
+    "held with waiters" loses 198,050. On four cores (`taskset 0f`): park 0.93 s and 0.57 s of CPU, spin 1.82 s and
+    7.1 s of CPU.
+  - Its run, written before it: unattended, N37 = N34B + `PPU_RESV_PARK_TOGGLE=20`, simpleperf on the `ppu Job` threads
+    from 127 s for 28 s (which timeline window is park or spin is read from the log's monotonic times). Predicted:
+    - in park windows the job threads' samples in `resv_lock`'s spin under 10% of those in the stretches with no SPU
+      job (run106: about 90%), and the stretches of 2 ms or more with no SPU job down by half or more in the timeline
+      window that falls in a park window (run106: 42 and 54 of them, 208 and 283 ms in 4 s);
+    - `[cpu]`: the two job threads and the proxy lower in park windows;
+    - sound on the course 5 to 15% more blocks with sound a second (sounding seconds) in park windows than in the spin
+      windows beside them: the stretches are 5 to 14% of the time and the chain stops in each;
+    - what would show it wrong: the stretches unchanged in a park window (then the holder is held by something else,
+      the lock-line lock's own holder), a hang, or the sound stopping (a lost wake-up costs at most 2 ms by the net).
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

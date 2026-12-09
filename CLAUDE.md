@@ -2421,6 +2421,25 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     (not readable per window).
   - What would show it wrong: the four's wait unchanged on 6-7. Then it is not where they are packed but the wake
     itself (a core leaving idle, or the scheduler's wake path), and placement is not the lever.
+- The hand-out threads' cores in windows, run (9 December 04:35, run97, pack Z5, unattended, N21 +
+  `CELLNATIVE_HANDOUT_CORES=6-7`, `CELLNATIVE_HANDOUT_CORES_TOGGLE=20`; a cool start at skin 25.7 C; 181 course
+  seconds, 240 s, no fault). Scored on the course as run96, the timeline at 130 s (their own cores) and 150 s (6-7):
+  - `[runq]` in 6-7 windows against their own: job threads 83 against 142 ms a second (41% less), the proxy 123
+    against 154 (20% less), the Audio Job Thread 128 against 106 (more). Predicted under half: WRONG for all but
+    near for the job threads.
+  - Queue 0's events reaching the proxy 100 us or more late: 32 (22 ms) in the 150 s window against 96 (71 ms) in
+    the 130 s one. Predicted under 50: held.
+  - Sound on the course: 68.2 blocks a second in 6-7 windows against 64.7. Predicted 10 to 25% more: WRONG (5%).
+    The windows themselves swing far more than that with the scene: one by one 58.8, 53.8, 49.3, 62.9, 93.5, 68.9,
+    82.6, 97.8, 60.1 (windows 3 to 11, odd ones on 6-7). The timeline's two seconds had 57 and 97 blocks (157 and
+    153 sound jobs a block; 16,369 and 25,307 job starts), the stretches with no job start 477 and 352 ms. An effect
+    of 10% or less cannot be seen in 20 s windows on this course; one of 25% could.
+  - The cost: none seen in the frame rate (29.6 against 29.7) or `LoopRender`'s wait.
+  - So moving the hand-out threads off the crowded mid cores removes most of the proxy's late wakes and a large part
+    of the job threads' wait, and the sound does not follow by a measurable amount. Like the claim's second key and
+    the reservation walk: a cost on the chain's path removed, the course's sound unmoved. The large swings between
+    windows say the course's sound follows what the scene asks (jobs a block, the game's own jobs on the same
+    kernels) more than any of the hand-off costs measured so far.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

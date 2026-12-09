@@ -12637,10 +12637,36 @@ index 0000000..cc8a2ef
 +int mainCRTStartup(void) { return run_all(); }
 +#endif
 diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
-index 34c6c75..ef8cf51 100644
+index 34c6c75..d3bd7fd 100644
 --- a/runtime/spu/spu_helpers.h
 +++ b/runtime/spu/spu_helpers.h
-@@ -1875,9 +1875,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
+@@ -1294,6 +1294,25 @@ SPU__SSE_CMP(spu_fcgt,  _mm_cmpgt_epi32, spu__sse_key)
+ SPU__SSE_CMP(spu_fcmeq, _mm_cmpeq_epi32, spu__sse_mag)
+ SPU__SSE_CMP(spu_fcmgt, _mm_cmpgt_epi32, spu__sse_mag)
+ #undef SPU__SSE_CMP
++#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
++#include <arm_neon.h>
++/* The same forms on ARM64. They were the _ref loops here, a branch a lane: SSX's compressor
++ * (spucompressor1 0x16B0) spent about a fifth of its cycles in fcgt (run99). Checked against the
++ * references by tests/test_spu_cvt_neon.c. */
++static inline int32x4_t spu__nvc_mag(uint32x4_t x) {
++    return vreinterpretq_s32_u32(vbicq_u32(vandq_u32(x, vdupq_n_u32(0x7FFFFFFFu)),
++                                           vceqzq_u32(vandq_u32(x, vdupq_n_u32(0x7F800000u)))));
++}
++static inline int32x4_t spu__nvc_key(uint32x4_t x) {
++    const int32x4_t neg = vshrq_n_s32(vreinterpretq_s32_u32(x), 31);
++    return vsubq_s32(veorq_s32(spu__nvc_mag(x), neg), neg);
++}
++#define SPU__NVC_CMP(name, cmp, key) static inline u128 name(u128 a, u128 b) {     uint32x4_t A, B; memcpy(&A, &a, 16); memcpy(&B, &b, 16);     const uint32x4_t r = cmp(key(A), key(B)); u128 out; memcpy(&out, &r, 16); return out; }
++SPU__NVC_CMP(spu_fceq,  vceqq_s32, spu__nvc_key)
++SPU__NVC_CMP(spu_fcgt,  vcgtq_s32, spu__nvc_key)
++SPU__NVC_CMP(spu_fcmeq, vceqq_s32, spu__nvc_mag)
++SPU__NVC_CMP(spu_fcmgt, vcgtq_s32, spu__nvc_mag)
++#undef SPU__NVC_CMP
+ #else
+ static inline u128 spu_fceq(u128 a, u128 b)  { return spu_fceq_ref(a, b); }
+ static inline u128 spu_fcgt(u128 a, u128 b)  { return spu_fcgt_ref(a, b); }
+@@ -1875,9 +1894,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
      r = vbicq_u32(r, vceqzq_u32(e));
      u128 out; memcpy(&out, &r, 16); return out;
  }
@@ -12695,7 +12721,7 @@ index 34c6c75..ef8cf51 100644
  #else
  static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
  static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }
-@@ -2535,4 +2577,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
+@@ -2535,4 +2596,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
  static inline u128 spu_fsmb(u128 a) { return spu_fsmb_ref(a); }
  #endif
  
@@ -13046,14 +13072,15 @@ index 0000000..52f21b0
 +}
 diff --git a/runtime/spu/tests/test_spu_cvt_neon.c b/runtime/spu/tests/test_spu_cvt_neon.c
 new file mode 100644
-index 0000000..b7fce89
+index 0000000..5c1233d
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_cvt_neon.c
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,101 @@
 +/*
 + * The NEON spu_cfltu, spu_csflt and spu_cuflt against their scalar references
 + * (spu_cfltu_ref, spu_csflt_ref, spu_cuflt_ref in spu_helpers.h), lane for lane, at every
-+ * i8 from 0 to 255.
++ * i8 from 0 to 255; and the NEON compares spu_fceq, spu_fcgt, spu_fcmeq, spu_fcmgt against
++ * theirs (zeros of either sign and any fraction, extended range, equal magnitudes).
 + *
 + * Inputs: random words; every exponent for cfltu with random fractions, signs, exponent 0 and
 + * 255; for the integer conversions 0, 1, every power of two and its neighbours, INT_MIN,
@@ -13121,6 +13148,18 @@ index 0000000..b7fce89
 +            cmp("cuflt", spu_cuflt(a, i8), spu_cuflt_ref(a, i8), a, i8);
 +            cmp("csflt", spu_csflt(a, i8), spu_csflt_ref(a, i8), a, i8);
 +            cmp("cfltu", spu_cfltu(f, i8), spu_cfltu_ref(f, i8), f, i8);
++            u128 g;
++            for (int i = 0; i < 4; ++i) {
++                const uint32_t r = rnd();
++                g._u32[i] = (r & 3) == 0 ? f._u32[i] : (r & 3) == 1 ? f._u32[i] ^ 0x80000000u
++                          : (r & 3) == 2 ? (f._u32[i] & 0x807FFFFFu) ^ (rnd() & 0x807FFFFFu) : edge_float();
++            }
++            cmp("fceq",  spu_fceq(f, g),  spu_fceq_ref(f, g),  f, i8);
++            cmp("fcgt",  spu_fcgt(f, g),  spu_fcgt_ref(f, g),  f, i8);
++            cmp("fcgt",  spu_fcgt(g, f),  spu_fcgt_ref(g, f),  g, i8);
++            cmp("fcmeq", spu_fcmeq(f, g), spu_fcmeq_ref(f, g), f, i8);
++            cmp("fcmgt", spu_fcmgt(f, g), spu_fcmgt_ref(f, g), f, i8);
++            cmp("fcmgt", spu_fcmgt(g, f), spu_fcmgt_ref(g, f), g, i8);
 +        }
 +}
 +
@@ -13135,7 +13174,7 @@ index 0000000..b7fce89
 +#else
 +    run();
 +#endif
-+    printf("spu_cfltu/spu_csflt/spu_cuflt NEON vs reference: %llu vectors, %llu mismatched\n", g_n, g_bad);
++    printf("spu_cfltu/spu_csflt/spu_cuflt/spu_fc* NEON vs reference: %llu vectors, %llu mismatched\n", g_n, g_bad);
 +    return g_bad != 0;
 +}
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c

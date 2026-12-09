@@ -2549,15 +2549,23 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     (a loop over the four lanes, a leading-zero count and a 128-bit shift each); x86 had vector versions. The
     resampler's main loop (`spuresample@1108`, 165 SPU instructions, eight output samples a pass) converts eight
     vectors a pass: those eight inner loops were 20% of its samples.
+  - The float compares `spu_fceq`, `spu_fcgt`, `spu_fcmeq`, `spu_fcmgt` were the scalar references on ARM64 too (SSE2
+    had vector forms): about a fifth of the compressor's cycles (`spucompressor1@16B0`, `spu__sf_key` in `fcgt`).
+    The float arithmetic (`fa`, `fm`, `fma`) is NEON already, and its FPCR read is hoisted (two `mrs` in a whole
+    function); the rest of the decoder's and the mixer's time is spread over the helpers with no single item.
   - The job kernel's function `0x3F8C8` (10.3% of an SPU thread's cycles in run99, as much as the game's biggest
     job) is nearly all the table scan (`spu_jm_scan.h`, the per-entry loop). On the course the kernels scan about
     90,000 times a second for about 20,000 job claims.
-- Two cheaper versions with the same results (pack Z8 = pack Z7 + these, compiled into the build tree, NOT yet run):
+- Three cheaper versions with the same results (pack Z8 = pack Z7 + these, compiled into the build tree, NOT yet run):
   - `spu_cfltu`, `spu_csflt`, `spu_cuflt` four lanes at a time with NEON, in integer arithmetic (the rounding mode
     does not enter), in `runtime/spu/spu_helpers.h`. Checked on the phone (`runtime/spu/tests/test_spu_cvt_neon.c`):
     9,216,000 vectors at every i8 from 0 to 255, random words and edge values, in the default FPCR and in
     round-toward-zero with flush-to-zero: 0 differ from the references; a copy with one deliberate fault differs 155
     times.
+  - `spu_fceq`, `spu_fcgt`, `spu_fcmeq`, `spu_fcmgt` with NEON, the SSE2 forms' arithmetic (a magnitude with the
+    exponent-0 lanes made 0, negated for a negative sign, compared as int32). The same test, extended: 27,648,000
+    vectors with the compares (zeros of either sign and any fraction, extended range, equal magnitudes), 0 differ;
+    the faulty copy differs 430 times.
   - The table scan four entries at a time with NEON (`vld2q`: the four first words and the four second words), both
     tests without a branch; only entries that pass both run the loop's body, as before. Checked on the phone with
     `test_spu_jm_scan.c` (20,000 random tables against the lifted loop, all registers and local store): 0 failures;
@@ -2565,10 +2573,13 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     them taken by other SPUs: 866 to 1,024 ns a scan before, 289 to 412 ns now.
   - The run, written before it: unattended, N33 (the course, timeline windows at 130 and 150 s), simpleperf on spu1
     over both windows, compared with run98 and run99 in CPU cycles (they do not move with the clock):
-    - `spu_func_0003F8C8` under 5% of spu1's cycles (run99 10.3%); `[spu-jm-scan]` as before (scans the faster way,
-      0 left to the lifted loop).
-    - `spuresample@1108`'s cycles per resampler job 15 to 25% lower; `spu_csflt` (0.4% as a leaf of its own) gone
-      from the profile.
+    - `spu_func_0003F8C8` under 500 thousand cycles a block of sound (run98 and run99's four windows: 893 to 976
+      thousand; `cyc_per_block.py` in the scratchpad), and under 5% of spu1's cycles over the profile (run99 10.3%);
+      `[spu-jm-scan]` as before (scans the faster way, 0 left to the lifted loop).
+    - Cycles a block of sound (the function's own cycles on spu1 in a timeline window, over the window's sound blocks)
+      of `spuresample@1108` 15 to 25% lower (run98/run99: 180 to 199 thousand) and of `spucompressor1@16B0` 15 to 25%
+      lower (225 to 283 thousand); `spu_csflt`
+      (0.4% as a leaf of its own) gone from the profile.
     - Sound on the course: no prediction (one run against another, and the chain is held by its hops); a gain under
       10% could not be told from the spread.
     - What would show it wrong: a crash or a hang; sound that is noise or silent where it was not (a conversion

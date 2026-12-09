@@ -2007,6 +2007,37 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   give the same bytes and the same result old and new; a copy with one deliberate error differs in
   1,700. A draw of 9,000 vertices with five interleaved attributes: 128 -> 115 us. A small gain; the
   next run's profile says whether it is more in the game.
+- Pack U's profile run (8 December 20:43, run77): `rsx_vertex_fetch_many` 20.4% of the renderer thread
+  (20.6% in run76). The block-by-block conversion gained nothing measurable in the game. The phone left USB
+  as the run ended, so the plain settings did not go back; the game was started again at about 20:50 with
+  the test's settings (the replay, the save snapshot put back, the self-exit), and the log and timelines
+  pulled as run77's are that start's (a person touched the screen 33 times in it). The profile is run77's own.
+- The one-run settings file (8 December evening, in `native/android_entry.cpp`, pack V, NOT yet run):
+  `CellNative/settings/<ID>.once.txt` is applied after `<ID>.txt` and wins over it, and is renamed to
+  `<ID>.once.used.txt` before the game starts (deleted if it cannot be renamed; a WARNING line if
+  neither works). The unattended runs push their settings there, so no later start can run with a
+  test's settings, whether the phone is on USB or not. The Java side (`ClockLimit`, the sustained mode)
+  still reads only `<ID>.txt`.
+- The sound on the course, from the timelines of that 20:50 start (pack U, the news settings, the core
+  split, 150 s window on the first course; `ftrace_occupancy.py` in the scratchpad):
+  - 45 sound blocks in the second (188 needed), 157 sound jobs a block, 5,222 of the game's own jobs,
+    12,302 job starts. One block (the 20th) took 26 ms, 5.3 allowed.
+  - The kernels are not saturated: each of the six slept 46 to 48% of the second and looked 1%. In the
+    logos window (all 188 blocks) they slept 67 to 70%. So the sound on the course is held by waiting,
+    not by the kernels' capacity.
+  - Much of a block is a serial run of small jobs on one kernel (`AddVector3Modifier_exec.ddf`,
+    `BooleanANDModifier_exec.ddf`, `TransformVector3Modifier_exec.ddf` and the like), started 24 to 63
+    us apart. The job itself (start to its event) is 27 us at the median. For a vector add nearly all
+    of that is the runtime's cost a job (bringing the program in, recognising it, the DMA), not the job.
+  - Gaps between job starts with no PPU round trip in them, 150 us or more: 690, avg 568 us, 39% of the
+    second (the round trips through the proxy: 564, median 108 us).
+  - The Audio Job Thread (tid 7, semaphore 0xb9) waits on its semaphore with a 1 ms limit and is woken
+    by a post 48 times in the second; 807 of its waits run out. The notes on `PS3_SEM_SHORT_US` say why:
+    nothing posts it when a job is queued for it. About 170 of the long gaps (about 150 ms) end after
+    its time ran out. `PS3_SEM_SHORT_US=250` showed no gain in the logos on 6 December (old build); not
+    tried on the course.
+  - Next, a measurement: a call-chain profile of one SPU thread on the course (run78), for where a small
+    job's 27 us go.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

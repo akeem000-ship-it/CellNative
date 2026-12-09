@@ -1990,8 +1990,27 @@ int SDL_main(int argc, char** argv)
         if (slash != std::string::npos) id = id.substr(slash + 1);
         const size_t dot = id.rfind('.');
         if (dot != std::string::npos) id = id.substr(0, dot);
-        const std::string path = "/storage/emulated/0/CellNative/settings/" + id + ".txt";
-        if (FILE* f = fopen(path.c_str(), "r")) {
+        /* <ID>.once.txt (a test run from the PC) is applied after <ID>.txt and wins over it,
+         * for this start only: it is renamed to <ID>.once.used.txt before the game starts, so
+         * a later start, by anybody, with the phone on USB or not, never runs with a test's
+         * settings (a replay, a save snapshot put back, a self-exit). */
+        const char* const names[2] = { ".txt", ".once.txt" };
+        for (int which = 0; which < 2; which++) {
+            const std::string name = id + names[which];
+            const std::string path = "/storage/emulated/0/CellNative/settings/" + name;
+            FILE* f = fopen(path.c_str(), "r");
+            if (!f) continue;
+            if (which == 1) {
+                const std::string used = "/storage/emulated/0/CellNative/settings/" + id + ".once.used.txt";
+                if (rename(path.c_str(), used.c_str()) == 0)
+                    printf("[cellnative] the settings for one run, %s, are used now (renamed to %s.once.used.txt)\n",
+                           name.c_str(), id.c_str());
+                else if (unlink(path.c_str()) == 0)
+                    printf("[cellnative] the settings for one run, %s, are used now (deleted)\n", name.c_str());
+                else
+                    printf("[cellnative] WARNING: %s could not be renamed or deleted (%s): the next start "
+                           "will use it again\n", name.c_str(), strerror(errno));
+            }
             char line[1024];
             while (fgets(line, sizeof line, f)) {
                 std::string kv = line;
@@ -1999,7 +2018,7 @@ int SDL_main(int argc, char** argv)
                 const size_t eq = kv.find('=');
                 if (kv.empty() || kv[0] == '#' || eq == std::string::npos || eq == 0) continue;
                 setenv(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str(), 1);
-                printf("[cellnative] setting %s (from CellNative/settings/%s.txt)\n", kv.c_str(), id.c_str());
+                printf("[cellnative] setting %s (from CellNative/settings/%s)\n", kv.c_str(), name.c_str());
             }
             fclose(f);
         }

@@ -2718,6 +2718,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - So the cost per job is back at the centre: a block is about 10 ms of sound-job CPU at 2.2 GHz, run about 1.4 at a
     time, plus about half of each second with no sound job running. 188 blocks a second needs both to shrink, the
     CPU a block by about half. `SPU_SOUND_NICE` stays a setting, off.
+- Where the sound programs' cycles go, by instruction (run104's profile of spu1 symbolized against its own
+  `libmain.so`, every sample in the ten busiest sound programs credited to the innermost inlined function): the lifted
+  code itself 31%, `spu_shufb` 11.3%, `spu_ls_read128` 8.1%, `spu_ls_write128` 8.2%, the single-precision float ops
+  with their checks about 28% (`spu_fma` 6.9, `spu_fm` 4.7, `spu__nv_inrange` 4.0, `spu__rz_fma` 3.4, `spu__nv_z` 2.4,
+  ...), all on the round-toward-zero path (the exact path 0.13%). A local-store access is a load and a branch on the
+  diagnostics flag, a mask and the load or store with a `rev32`: nothing to take out. Each `spu_drain_call` resolves
+  two thread-local addresses through the dynamic-TLS resolver (`tlsdesc_resolver_dynamic`, 0.9% of an SPU thread):
+  left as it is. PGO (`--counting-build`, then a convert with the play data) has never been used for SSX.
+- `shufb` without the byte reversals (pack Z12 = Z11 + this, in `runtime/spu/spu_helpers.h`, in the patch; NOT yet run
+  in the game): every byte of a, b, c and the result sits at host byte (SPU byte ^ 3), so the selector's source index
+  is (s & 0x1F) ^ 3 in host order and no `rev32` is needed; a selector with bit 7 keeps it in the index, out of the
+  table's range (0x00), and 0xFF and 0x80 come from a 16-entry table on its top nibble. 6 vector instructions against
+  13. `runtime/spu/tests/test_spu_shufb.c` now also tries every selector at every position: passes on the phone; a copy
+  with one deliberate fault (`-DSPU_SHUFB_BREAK`) fails. Timed on cores 0-3 in a dependent chain (a call each): 5.0 ->
+  3.9 ns.
+  - Its run, written before it: unattended, N34B (the course, timeline windows at 130 and 150 s, the trace), simpleperf
+    on spu1, compared with run104 by the same symbolizing: `spu_shufb` under 7% of the ten sound programs' cycles
+    (11.3%); their cycles a block of sound (`cyc_per_block.py`) 3 to 6% lower, which is inside the spread between runs,
+    so the helper's share is the test. Sound: no prediction.
+  - What would show it wrong: sound that is noise or silence, a crash, a job that hangs (a wrong byte in a shuffled
+    pointer or mask).
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

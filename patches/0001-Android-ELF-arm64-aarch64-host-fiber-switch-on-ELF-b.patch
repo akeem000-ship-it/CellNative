@@ -12915,10 +12915,49 @@ index 0000000..cc8a2ef
 +int mainCRTStartup(void) { return run_all(); }
 +#endif
 diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
-index 34c6c75..d3bd7fd 100644
+index 34c6c75..a89ac89 100644
 --- a/runtime/spu/spu_helpers.h
 +++ b/runtime/spu/spu_helpers.h
-@@ -1294,6 +1294,25 @@ SPU__SSE_CMP(spu_fcgt,  _mm_cmpgt_epi32, spu__sse_key)
+@@ -483,22 +483,24 @@ static inline u128 spu_shufb(u128 a, u128 b, u128 c) {
+ }
+ #elif defined(__ARM_NEON)
+ #include <arm_neon.h>
+-/* NEON version: tbl over the 32-byte {a,b} concatenation. SPU byte P lives at
+- * host byte P^3 (each word's bytes reversed), so rev32 into SPU order,
+- * select, and rev32 back. */
++/* NEON version: tbl over the 32-byte {a,b} concatenation, in host byte order throughout.
++ * SPU byte P lives at host byte P^3 (each word's bytes reversed), for a, b, c and the result
++ * alike, so result host byte h takes selector c[h] (SPU byte h^3) and source SPU byte
++ * s & 0x1F, which is host byte (s & 0x1F) ^ 3 of {a,b} (the ^3 leaves bit 4, the a/b choice,
++ * alone): one eor instead of four rev32. A selector with bit 7 set keeps it in the index,
++ * which is then out of tbl's range and gives 0 (10x -> 0x00), and the other two specials come
++ * from a 16-entry table on the selector's top nibble (110x -> 0xFF, 111x -> 0x80) or'ed in.
++ * 6 vector instructions against 13 (9 December; the sound programs' shufb was 11% of their
++ * cycles on the first course, run104). */
+ static inline u128 spu_shufb(u128 a, u128 b, u128 c) {
++    static const uint8_t k_special[16] = { 0,0,0,0, 0,0,0,0, 0,0,0,0, 0xFF,0xFF,0x80,0x80 };
+     uint8x16x2_t t;
+-    t.val[0] = vrev32q_u8(vld1q_u8(a._u8));
+-    t.val[1] = vrev32q_u8(vld1q_u8(b._u8));
+-    const uint8x16_t C = vrev32q_u8(vld1q_u8(c._u8));
+-    uint8x16_t r = vqtbl2q_u8(t, vandq_u8(C, vdupq_n_u8(0x1F)));
+-    /* Special selectors: 10x -> 0x00, 110 -> 0xFF, 111 -> 0x80. */
+-    const uint8x16_t m80 = vtstq_u8(C, vdupq_n_u8(0x80));
+-    const uint8x16_t mC0 = vceqq_u8(vandq_u8(C, vdupq_n_u8(0xC0)), vdupq_n_u8(0xC0));
+-    const uint8x16_t mE0 = vceqq_u8(vandq_u8(C, vdupq_n_u8(0xE0)), vdupq_n_u8(0xE0));
+-    const uint8x16_t special = vbslq_u8(mE0, vdupq_n_u8(0x80), mC0);
+-    r = vrev32q_u8(vbslq_u8(m80, special, r));
+-    u128 out; vst1q_u8(out._u8, r); return out;
++    t.val[0] = vld1q_u8(a._u8);
++    t.val[1] = vld1q_u8(b._u8);
++    const uint8x16_t C = vld1q_u8(c._u8);
++    const uint8x16_t idx = veorq_u8(vandq_u8(C, vdupq_n_u8(0x9F)), vdupq_n_u8(0x03));
++    const uint8x16_t special = vqtbl1q_u8(vld1q_u8(k_special), vshrq_n_u8(C, 4));
++    u128 out; vst1q_u8(out._u8, vorrq_u8(vqtbl2q_u8(t, idx), special)); return out;
+ }
+ #endif
+ #if defined(__SSE4_1__) || defined(__ARM_NEON)
+@@ -1294,6 +1296,25 @@ SPU__SSE_CMP(spu_fcgt,  _mm_cmpgt_epi32, spu__sse_key)
  SPU__SSE_CMP(spu_fcmeq, _mm_cmpeq_epi32, spu__sse_mag)
  SPU__SSE_CMP(spu_fcmgt, _mm_cmpgt_epi32, spu__sse_mag)
  #undef SPU__SSE_CMP
@@ -12944,7 +12983,7 @@ index 34c6c75..d3bd7fd 100644
  #else
  static inline u128 spu_fceq(u128 a, u128 b)  { return spu_fceq_ref(a, b); }
  static inline u128 spu_fcgt(u128 a, u128 b)  { return spu_fcgt_ref(a, b); }
-@@ -1875,9 +1894,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
+@@ -1875,9 +1896,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
      r = vbicq_u32(r, vceqzq_u32(e));
      u128 out; memcpy(&out, &r, 16); return out;
  }
@@ -12999,7 +13038,7 @@ index 34c6c75..d3bd7fd 100644
  #else
  static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
  static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }
-@@ -2535,4 +2596,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
+@@ -2535,4 +2598,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
  static inline u128 spu_fsmb(u128 a) { return spu_fsmb_ref(a); }
  #endif
  
@@ -13676,3 +13715,38 @@ index 0000000..0b0f4c9
 +#endif
 +
 +#endif
+diff --git a/runtime/spu/tests/test_spu_shufb.c b/runtime/spu/tests/test_spu_shufb.c
+index 195c75e..e2dff2f 100644
+--- a/runtime/spu/tests/test_spu_shufb.c
++++ b/runtime/spu/tests/test_spu_shufb.c
+@@ -20,12 +20,29 @@ int main(void)
+             c._u8[i] = (uint8_t)rand();          /* covers all 256 selector values */
+         }
+         u128 x = spu_shufb(a, b, c), y = spu_shufb_ref(a, b, c);
++#ifdef SPU_SHUFB_BREAK      /* a deliberate fault, to see the test fail */
++        if ((c._u8[5] & 0xE0) == 0xC0) x._u8[5] ^= 1;
++#endif
+         if (memcmp(&x, &y, 16)) {
+             printf("test_spu_shufb: MISMATCH at iteration %d\n", it);
+             return 1;
+         }
+     }
+-    puts("test_spu_shufb: ok (200000 random cases)");
++    /* Every selector value at every position, the other positions random. */
++    for (int pos = 0; pos < 16; pos++)
++        for (int sel = 0; sel < 256; sel++) {
++            u128 a, b, c;
++            for (int i = 0; i < 16; i++) {
++                a._u8[i] = (uint8_t)rand(); b._u8[i] = (uint8_t)rand(); c._u8[i] = (uint8_t)rand();
++            }
++            c._u8[pos] = (uint8_t)sel;
++            u128 x = spu_shufb(a, b, c), y = spu_shufb_ref(a, b, c);
++            if (memcmp(&x, &y, 16)) {
++                printf("test_spu_shufb: MISMATCH at position %d, selector 0x%02X\n", pos, sel);
++                return 1;
++            }
++        }
++    puts("test_spu_shufb: ok (200000 random cases, every selector at every position)");
+     return 0;
+ #endif
+ }

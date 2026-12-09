@@ -32,6 +32,8 @@
         android:appCategory="game"
         android:isGame="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <!-- adb shell simpleperf may profile the game (call chains for the renderer); the shell only -->
+        <profileable android:shell="true" />
 
         <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />
 

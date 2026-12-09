@@ -1915,6 +1915,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   renderer's own thread (`rsx render`, 65 to 77% of a core in run70's plain windows, its busiest
   functions the per-draw vertex conversion `rsx_vertex_remap_build` and `rsx_vertex_fetch_many`), the
   game's render thread (about 40%) and the six SPU kernels (about 40% each).
+- The vertex work, first a measurement (8 December evening, at the owner's word "go ahead with the
+  vertex work"). The phone's accumulated profile puts the renderer thread's time in `[libc.so]`
+  (699,000 samples, its largest item, a library function whose caller the profile does not say),
+  `rsx_vertex_remap_build` (219,000), the driver (96,000), the texture change hashes
+  (`eng_texture_content_hash` 73,000, `eng_texture_sparse_hash` 46,000) and `rsx_vertex_fetch_many`
+  (73,000). To find who calls the library function, the app is now profileable by the shell
+  (`<profileable android:shell="true" />` in `player/AndroidManifest.xml.in`: only `adb shell` may
+  profile it), and an unattended run records `simpleperf record -t <the rsx render thread> -g` for 20 s
+  on the course. A measurement, not a change to the game; written before it: the library time is
+  mostly memory copies (`memcpy`) of converted vertices into the upload ring and of the game's vertex
+  and index data, called from the engine's draw path.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

@@ -271,3 +271,33 @@ be buffering and stretching instead.
 - SPU loop detection for audio stutter: https://digistatement.com/how-to-fix-rpcs3-audio-stutter-issues/
 - The beforemix event, in an old RPCS3 tree's cellAudio: https://github.com/haagens/rpcs3x/blob/master/rpcs3/Emu/SysCalls/Modules/cellAudio.cpp
 - RPCS3's current cellAudio, for the period and buffering structure: https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/Cell/Modules/cellAudio.cpp
+
+---
+
+## Added 9 December, 07:15: the speed reading was wrong
+
+The branch ran this note's own first test within a minute of merging it
+(`snd_vs_fps.py`, commit edec925) and it came out against Part 2. The course's sound does not
+track its frame rate: correlation 0.07 to 0.29 within runs, and across runs the other way —
+run60 and run61 at 17.8 and 19.4 flips a second made 89.9 and 93.2 blocks, while run97 to
+run102 at about 29.5 flips made 61 to 73. The premise here was run59's 15.6 fps, which predates
+the plain-registers change that took the course from about 19 to about 30 flips. **"The sound is
+the game's speed" is wrong, by the test written to decide it.**
+
+Part 3 goes with it. Run103 watched every block of the ring and found 8 late blocks in 182
+course seconds: the game never writes a block after its turn — when its chain cannot make a
+block in time it skips it and goes on from a block ahead. So a longer lead, a buffer in front
+of the device and a stretch cannot turn a missing block into a heard one, and at a sustained
+37% of real time a stretch would play the music at a third speed. Those answer short dips, not
+this. The beforemix event adds no job starts either, and the branch confirmed the game takes
+every mix event it is sent (397 to 400 of 400).
+
+Of Part 1, faults 1, 3 and 4 are on the trace's SPU write side, which SSX never uses because the
+PPU fills the ring: real, but moot for the reading here. Fault 2 was real and is fixed with the
+fall-back to the walk.
+
+**What survived is the job-start arithmetic**, and the branch improved it: dispatch is one
+shared resource, so at 30 frames a second the game's own jobs take more of it than at 19, which
+is why the faster runs have less sound. That line is continued in `docs/dispatch-ceiling.md`,
+with the dispatch concurrency it implies, the 6 December run where the concurrency was
+accidentally raised, and the silent seconds that make the sound denominator uncertain.

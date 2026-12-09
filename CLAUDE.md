@@ -2456,6 +2456,37 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   call chains on `spu1` from 127 s for 28 s. Expected: in modifier cycles most samples in the runtime (lookups
   between lifted blocks, the drain, channel handling) rather than in the job's or the kernel's own lifted code; if
   the lifted code itself dominates, the next step is the lifter's output for those functions.
+- The SPU thread's profile split by job, run (9 December 04:47, run98, pack Z6, unattended, N33, simpleperf on `spu1`
+  over both 4 s timeline windows, 181 course seconds, no fault; `perf_by_job.py` in the scratchpad aligns the samples
+  with the timeline by `base_ns`; the SPU whose naps hold the waiting samples is taken as the thread's, and only
+  spu1 fitted). In the 4 s windows, of spu1's samples: the game's own jobs 44%, sound jobs 22 to 28%, modifier
+  jobs 3 to 6%, after a nap or a look 22 to 32%.
+  - In modifier jobs (279 and 509 samples): their own lifted code 56 to 58% (spread over the modifier programs, each
+    about 2%, and `module_16E6E00` 7%), the runtime 35 to 37%, libc 5 to 7%. Of the runtime, the lookups of an
+    indirect branch's target are the most: `spu_lookup` 11 to 12% self, with `spu_indirect_branch`,
+    `spu_lifted_lookup` and `spu_lifted_lookup_full2` 25 to 30% with what they call; then `spu_module_claim` 4 to
+    8%, `memmove` 4% (the next program's code), `spu_wrch` and the DMA 6 to 9%.
+  - In sound jobs: their own lifted code 69%, the runtime 24%; the lookups about 7%.
+  - Over all jobs: lifted program code 77%, the runtime 18%.
+  - Why `spu_lookup` costs so much in modifier jobs (read in `runtime/spu/spu_channels.c`): the registry is hashed by
+    local-store address alone, and the 354 job programs are lifted at one base, so an address such as 0x1030 has an
+    entry in nearly every one of them in one chain, in registration order. A lookup for a program registered late
+    compares up to about 350 entries, a cache miss each. The per-thread memo (512 places) and the context's
+    dispatch cache stop most repeats, but a modifier is a new program every 30 to 40 us, so its first lookups miss.
+- The lookup by (address, image) (pack Z7 = pack Z6 + this, in `runtime/spu/spu_channels.c`, in the patch, compiled,
+  NOT yet run): a second index gives the first registered entry of each (address, image) pair, and `spu_lookup`
+  takes the earlier of (address, image) and (address, 0), which is what the walk returns for a non-zero image.
+  On by default; `SPU_LOOKUP_EXACT=0` walks as before; `SPU_LOOKUP_EXACT_TOGGLE=<s>` uses the walk and the index in
+  turn (the walk first), checks one lookup in 64 of the index's against the walk and logs `[spu-lookup] N lookups
+  of the index checked against the walk, M differed`, and marks each change with its monotonic time.
+  - The run, written before it: unattended, N33 + `SPU_LOOKUP_EXACT_TOGGLE=20`, simpleperf on spu1 over both 4 s
+    windows (130 s should be a walk window, 150 s an index window; the log's monotonic times say).
+  - Predicted: `differed` 0. In the index window `spu_lookup` under 2% of spu1's samples in modifier jobs (run98:
+    11 to 12%), and the modifier jobs' cycle (`ftrace_jobcycle.py`, from one job's start to the next on that kernel)
+    10 to 15% shorter at the median than in the walk window. Sound: no prediction from 20 s windows (their spread is
+    larger than this); if the cycle falls as predicted, the index becomes the default it already is.
+  - What would show it wrong: any `DIFFERS` line (a wrong function served: stop and fix), or `spu_lookup` as high in
+    the index window (then the time is not the walk).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

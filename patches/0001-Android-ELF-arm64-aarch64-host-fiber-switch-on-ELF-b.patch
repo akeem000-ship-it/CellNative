@@ -5074,7 +5074,7 @@ index 341b710..aa39932 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..1825f13 100644
+index 623f285..1eba4a9 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,9 +38,34 @@
@@ -6464,7 +6464,140 @@ index 623f285..1825f13 100644
          if (g_spu_user_event_hook && g_spu_user_event_hook(ctx, v)) break;
          spu_channel_write(&ctx->ch_out_intr_mbox, v);
          if (g_spu_out_mbox_hook) g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, v);
-@@ -1757,17 +3049,25 @@ int spu_have_function(uint32_t addr)
+@@ -1608,6 +2900,46 @@ static inline uint32_t spu_fn_hash(uint32_t addr)
+     return ((addr >> 2) * 2654435761u) & (SPU_FN_HASH_SIZE - 1);
+ }
+ 
++/* A second index, by (address, image): the first registered entry of each pair. The bucket walk above is
++ * 1 to 3 entries for whole images, but job programs are all lifted at one base, so an address such as
++ * 0x1030 has an entry in nearly every one of them: SSX's 354 programs put up to about 350 entries in one
++ * chain, and a lookup for the 300th program compared 300 of them, a cache miss each. That happened on most
++ * jobs' first calls (the per-thread memo holds 512 and each job is another image): on the first course,
++ * spu_lookup alone was 11 to 12% of an SPU thread's time in the audio engine's modifier jobs (run98).
++ * For image_id != 0 the walk's answer is the first entry, in registration order, of (addr, image_id) or
++ * of (addr, 0), so the smaller of the two indexes here is the same answer. SPU_LOOKUP_EXACT=0 walks as
++ * before; SPU_LOOKUP_EXACT_TOGGLE=<s> walks and uses the index in turn, windows of that many seconds (the
++ * walk first), and checks one lookup in 64 of the index's against the walk ([spu-lookup] says how many
++ * differed, which must be 0). */
++#define SPU_FN_EXACT_BITS 19                     /* 524288 places, the registry at most half of it */
++static struct { uint32_t addr; int32_t image; uint32_t idx1; } s_fn_exact[1u << SPU_FN_EXACT_BITS];
++static inline uint32_t spu_fn_exact_hash(uint32_t addr, int image)
++{
++    uint32_t h = (addr >> 2) * 2654435761u ^ (uint32_t)image * 0x85EBCA6Bu;
++    h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15;
++    return h & ((1u << SPU_FN_EXACT_BITS) - 1);
++}
++static void spu_fn_exact_add(uint32_t addr, int image, uint32_t i)
++{
++    for (uint32_t h = spu_fn_exact_hash(addr, image);; h = (h + 1) & ((1u << SPU_FN_EXACT_BITS) - 1)) {
++        const uint32_t k = __atomic_load_n(&s_fn_exact[h].idx1, __ATOMIC_ACQUIRE);
++        if (!k) {
++            s_fn_exact[h].addr = addr; s_fn_exact[h].image = image;
++            __atomic_store_n(&s_fn_exact[h].idx1, i + 1, __ATOMIC_RELEASE);
++            return;
++        }
++        if (s_fn_exact[h].addr == addr && s_fn_exact[h].image == image) return;   /* the first stays */
++    }
++}
++static inline uint32_t spu_fn_exact_get(uint32_t addr, int image)   /* index + 1, 0 none */
++{
++    for (uint32_t h = spu_fn_exact_hash(addr, image);; h = (h + 1) & ((1u << SPU_FN_EXACT_BITS) - 1)) {
++        const uint32_t k = __atomic_load_n(&s_fn_exact[h].idx1, __ATOMIC_ACQUIRE);
++        if (!k) return 0;
++        if (s_fn_exact[h].addr == addr && s_fn_exact[h].image == image) return k;
++    }
++}
++
+ /* Image currently being registered. SPURS images (kernel/policy/job) overlap in
+  * LS, so each registers under a distinct id via spu_begin_image() before calling
+  * its (prefixed) spu_recomp_register(). Single-image callers leave it 0. */
+@@ -1645,6 +2977,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
+     else
+         s_hash_next[s_hash_tail[h] - 1] = i + 1;
+     s_hash_tail[h] = i + 1;
++    spu_fn_exact_add(addr, s_reg_image, i);
+     /* Published after the entry is linked: the dispatch cache keys its entries
+      * by this count, so a lookup that sees the new count also finds the entry. */
+     __atomic_store_n(&s_registry_count, i + 1, __ATOMIC_RELEASE);
+@@ -1689,7 +3022,68 @@ static void spu_report_cross_image(uint32_t addr, int want, int got)
+             "issue #59.\n", addr, want, got);
+ }
+ 
++static spu_fn spu_lookup_walk(uint32_t addr, int image_id, int report);
++static int spu_lookup_exact_mode(void)   /* 0 walk, 1 the index, 2 in turn */
++{
++    static int s_mode = -1;
++    int m = __atomic_load_n(&s_mode, __ATOMIC_RELAXED);
++    if (m < 0) {
++        const char* e = getenv("SPU_LOOKUP_EXACT"); const char* t = getenv("SPU_LOOKUP_EXACT_TOGGLE");
++        m = (t && atoi(t) > 0) ? 2 : (e && e[0] == '0') ? 0 : 1;
++        if (m == 2) fprintf(stderr, "[spu-lookup] the walk and the index in turn, %s s each (the walk first)\n", t);
++        __atomic_store_n(&s_mode, m, __ATOMIC_RELAXED);
++    }
++    return m;
++}
++static int spu_lookup_exact_window(void)   /* mode 2: is the index in use now */
++{
++    static uint64_t s_len, s_t0;
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    const uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++    uint64_t len = __atomic_load_n(&s_len, __ATOMIC_ACQUIRE);
++    if (!len) {
++        uint64_t z = 0;
++        __atomic_compare_exchange_n(&s_t0, &z, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++        const char* t = getenv("SPU_LOOKUP_EXACT_TOGGLE");
++        len = (uint64_t)(t && atoi(t) > 0 ? atoi(t) : 20) * 1000000000ull;
++        __atomic_store_n(&s_len, len, __ATOMIC_RELEASE);
++    }
++    const uint64_t t0 = __atomic_load_n(&s_t0, __ATOMIC_RELAXED);
++    const int on = now > t0 ? (int)(((now - t0) / len) & 1u) : 0;
++    static int s_last = 0;
++    if (on != __atomic_exchange_n(&s_last, on, __ATOMIC_RELAXED))
++        fprintf(stderr, "[spu-lookup] the %s from %.0f s (monotonic %llu ns)\n", on ? "index" : "walk", (now - t0) / 1e9,
++                (unsigned long long)now);
++    return on;
++}
++static unsigned long long s_lookup_checked, s_lookup_differed;
+ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-path dispatch (spu_dispatch_mt.c) needs it */
++{
++    const int mode = image_id ? spu_lookup_exact_mode() : 0;
++    if (mode == 1 || (mode == 2 && spu_lookup_exact_window())) {
++        const uint32_t ie = spu_fn_exact_get(addr, image_id), iz = spu_fn_exact_get(addr, 0);
++        const uint32_t n = (ie && (!iz || ie < iz)) ? ie : iz;
++        const spu_reg_entry* e = n ? &s_registry[n - 1] : NULL;
++        if (e && e->image_id != image_id) spu_report_cross_image(addr, image_id, e->image_id);
++        spu_fn fn = e ? e->fn : NULL;
++        if (mode == 2) {
++            static unsigned s_every;
++            if ((__atomic_fetch_add(&s_every, 1u, __ATOMIC_RELAXED) & 63u) == 0) {
++                const unsigned long long c = __atomic_add_fetch(&s_lookup_checked, 1ull, __ATOMIC_RELAXED);
++                if (spu_lookup_walk(addr, image_id, 0) != fn) {
++                    const unsigned long long d = __atomic_add_fetch(&s_lookup_differed, 1ull, __ATOMIC_RELAXED);
++                    if (d <= 5) fprintf(stderr, "[spu-lookup] DIFFERS: LS 0x%05X image %d\n", addr, image_id);
++                }
++                if ((c & 0xFFFFu) == 0)
++                    fprintf(stderr, "[spu-lookup] %llu lookups of the index checked against the walk, %llu differed\n",
++                            c, __atomic_load_n(&s_lookup_differed, __ATOMIC_RELAXED));
++            }
++        }
++        return fn;
++    }
++    return spu_lookup_walk(addr, image_id, 1);
++}
++static spu_fn spu_lookup_walk(uint32_t addr, int image_id, int report)
+ {
+     /* Match the context's active image; image_id 0 (context or entry) matches
+      * any, for back-compat with single-image contexts. */
+@@ -1698,7 +3092,7 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
+         if (e->addr == addr &&
+             (image_id == 0 || e->image_id == 0 || e->image_id == image_id)) {
+             /* One compare on the return path; the report itself is rare. */
+-            if (e->image_id != image_id)
++            if (report && e->image_id != image_id)
+                 spu_report_cross_image(addr, image_id, e->image_id);
+             return e->fn;
+         }
+@@ -1757,17 +3151,25 @@ int spu_have_function(uint32_t addr)
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -6491,7 +6624,7 @@ index 623f285..1825f13 100644
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
-@@ -1808,20 +3108,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1808,20 +3210,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
   *    same address starts with id 0 and takes a fresh one.
   * A verified slot is not re-compared, as without the cache (verify once per
   * load); a store by SPU code into a verified span is not tracked, the same as
@@ -6518,7 +6651,7 @@ index 623f285..1825f13 100644
  static uint32_t s_dcache_next_id;
  static unsigned long long s_dcache_hits, s_dcache_misses, s_dcache_shadow_bad;
  static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
-@@ -1835,6 +3128,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
+@@ -1835,6 +3230,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
      }
      return m;
  }
@@ -6536,7 +6669,7 @@ index 623f285..1825f13 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3150,507 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3252,507 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -7045,7 +7178,7 @@ index 623f285..1825f13 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3660,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3762,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -7077,7 +7210,7 @@ index 623f285..1825f13 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3702,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3804,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -7112,7 +7245,7 @@ index 623f285..1825f13 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +4058,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +4160,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -7127,7 +7260,7 @@ index 623f285..1825f13 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +4094,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +4196,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -7136,7 +7269,7 @@ index 623f285..1825f13 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4386,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4488,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -7145,7 +7278,7 @@ index 623f285..1825f13 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4414,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4516,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -7154,7 +7287,7 @@ index 623f285..1825f13 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4546,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4648,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -7168,7 +7301,7 @@ index 623f285..1825f13 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +4777,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +4879,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -7177,7 +7310,7 @@ index 623f285..1825f13 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +4814,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +4916,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -7207,7 +7340,7 @@ index 623f285..1825f13 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +5144,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +5246,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);

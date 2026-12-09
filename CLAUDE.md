@@ -2733,10 +2733,22 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   13. `runtime/spu/tests/test_spu_shufb.c` now also tries every selector at every position: passes on the phone; a copy
   with one deliberate fault (`-DSPU_SHUFB_BREAK`) fails. Timed on cores 0-3 in a dependent chain (a call each): 5.0 ->
   3.9 ns.
-  - Its run, written before it: unattended, N34B (the course, timeline windows at 130 and 150 s, the trace), simpleperf
-    on spu1, compared with run104 by the same symbolizing: `spu_shufb` under 7% of the ten sound programs' cycles
-    (11.3%); their cycles a block of sound (`cyc_per_block.py`) 3 to 6% lower, which is inside the spread between runs,
-    so the helper's share is the test. Sound: no prediction.
+- The round-toward-zero `fm` and `fma` without their zero tests (in pack Z12 with `shufb`, `spu__rz_fm`/`spu__rz_fma`
+  in `runtime/spu/spu_helpers.h`, in the patch; NOT yet run in the game): under FZ the host already reads an operand of
+  biased exponent 0 as a zero and makes no denormal, as the SPU does; what is left is a zero result's sign (+0 on the
+  SPU: `fcmeq` against 0 and `bic`) and extended-range words, which the host takes for Inf or NaN and the range check
+  sends to the exact path, as it does a zero times an extended-range word. So the three per-operand zero tests, their
+  `orr`s and the select are gone. `runtime/spu/tests/test_spu_float_exact.c` on the phone: 446,840,832 lanes
+  bit-identical in both FPCR modes; a copy without the +0 step fails 9.9 million of them. Timed on cores 0-3: four
+  independent float ops 6.22 -> 3.59 ns, an `fma` and an `fm` in a dependent chain 3.32 -> 2.55 ns. `spu__rz_fa`
+  unchanged (its zero test was already the only one).
+  - The run (pack Z12, both changes), written before it: unattended, N34B (the course, timeline windows at 130 and 150 s,
+    the trace), simpleperf on spu1, compared with run104 by the same symbolizing:
+    - `spu_shufb` under 7% of the ten sound programs' cycles (11.3%);
+    - `spu_fma`, `spu_fm`, `spu__rz_fma`, `spu__rz_fm` and `spu__nv_z` together under 12% (19.1%);
+    - the sound programs' cycles a block of sound (`cyc_per_block.py`, summed over the programs) 10 to 15% lower than
+      run104's; a gain that size is about the spread between runs, so the helpers' shares are the test.
+    - Sound on the course: no prediction (more blocks need about twice the gain).
   - What would show it wrong: sound that is noise or silence, a crash, a job that hangs (a wrong byte in a shuffled
     pointer or mask).
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:

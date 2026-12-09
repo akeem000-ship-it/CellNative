@@ -12915,7 +12915,7 @@ index 0000000..cc8a2ef
 +int mainCRTStartup(void) { return run_all(); }
 +#endif
 diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
-index 34c6c75..a89ac89 100644
+index 34c6c75..0dd635c 100644
 --- a/runtime/spu/spu_helpers.h
 +++ b/runtime/spu/spu_helpers.h
 @@ -483,22 +483,24 @@ static inline u128 spu_shufb(u128 a, u128 b, u128 c) {
@@ -12957,7 +12957,46 @@ index 34c6c75..a89ac89 100644
  }
  #endif
  #if defined(__SSE4_1__) || defined(__ARM_NEON)
-@@ -1294,6 +1296,25 @@ SPU__SSE_CMP(spu_fcgt,  _mm_cmpgt_epi32, spu__sse_key)
+@@ -958,23 +960,29 @@ SPU__NV_INLINE u128 spu__rz_fa(u128 a, u128 b, uint32_t negb) {
+     if (!spu__nv_all4(ok)) r = spu__fa_fix(r, ok, x, yb, negb);
+     return spu__nv_u128(r);
+ }
++/* Under FZ the host already reads an operand of biased exponent 0 as a zero of its sign and
++ * never makes a denormal result, which is the SPU's reading too; what is left is the sign of a
++ * zero result (the SPU's is +0: fcmeq against 0 and bic) and an extended-range word, which the
++ * host takes for Inf or NaN and the range check sends to the exact path -- as it does a zero
++ * times an extended-range word (0 * Inf = NaN here), whose SPU answer is +0. So no per-operand
++ * zero test on the fast path (9 December). */
++SPU__NV_INLINE uint32x4_t spu__rz_pz(float32x4_t s) {     /* +-0 -> +0 */
++    return vbicq_u32(spu__nv_u(s), vceqzq_f32(s));
++}
+ SPU__NV_INLINE u128 spu__rz_fm(u128 a, u128 b) {
+     const uint32x4_t x = vld1q_u32(a._u32), y = vld1q_u32(b._u32);
+-    const uint32x4_t zp = vorrq_u32(spu__nv_z(x), spu__nv_z(y));         /* zero product */
+     const float32x4_t s = vmulq_f32(spu__nv_f(x), spu__nv_f(y));
+-    const uint32x4_t ok = vorrq_u32(spu__nv_inrange(s), zp);
+-    uint32x4_t r = vbicq_u32(spu__nv_flush(spu__nv_u(s)), zp);
++    const uint32x4_t ok = spu__nv_inrange(s);
++    uint32x4_t r = spu__rz_pz(s);
+     if (!spu__nv_all4(ok)) r = spu__fm_fix(r, ok, x, y);
+     return spu__nv_u128(r);
+ }
+ SPU__NV_INLINE u128 spu__rz_fma(u128 a, u128 b, u128 c, uint32_t negp, uint32_t negc) {
+     const uint32x4_t xa = vld1q_u32(a._u32), y = vld1q_u32(b._u32), zc = vld1q_u32(c._u32);
+-    const uint32x4_t zp = vorrq_u32(spu__nv_z(xa), spu__nv_z(y));        /* zero product */
+-    const uint32x4_t zi = vbicq_u32(veorq_u32(zc, vdupq_n_u32(negc)), spu__nv_z(zc));   /* zero: +0 */
+-    const uint32x4_t x = veorq_u32(xa, vdupq_n_u32(negp));
+-    const float32x4_t s = vfmaq_f32(spu__nv_f(zi), spu__nv_f(x), spu__nv_f(y));
+-    const uint32x4_t ok = vorrq_u32(spu__nv_inrange(s), zp);
+-    uint32x4_t r = vbslq_u32(zp, zi, spu__nv_flush(spu__nv_u(s)));
++    const uint32x4_t x = veorq_u32(xa, vdupq_n_u32(negp)), z = veorq_u32(zc, vdupq_n_u32(negc));
++    const float32x4_t s = vfmaq_f32(spu__nv_f(z), spu__nv_f(x), spu__nv_f(y));
++    const uint32x4_t ok = spu__nv_inrange(s);
++    uint32x4_t r = spu__rz_pz(s);
+     if (!spu__nv_all4(ok)) r = spu__fma_fix(r, ok, xa, y, zc, negp, negc);
+     return spu__nv_u128(r);
+ }
+@@ -1294,6 +1302,25 @@ SPU__SSE_CMP(spu_fcgt,  _mm_cmpgt_epi32, spu__sse_key)
  SPU__SSE_CMP(spu_fcmeq, _mm_cmpeq_epi32, spu__sse_mag)
  SPU__SSE_CMP(spu_fcmgt, _mm_cmpgt_epi32, spu__sse_mag)
  #undef SPU__SSE_CMP
@@ -12983,7 +13022,7 @@ index 34c6c75..a89ac89 100644
  #else
  static inline u128 spu_fceq(u128 a, u128 b)  { return spu_fceq_ref(a, b); }
  static inline u128 spu_fcgt(u128 a, u128 b)  { return spu_fcgt_ref(a, b); }
-@@ -1875,9 +1896,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
+@@ -1875,9 +1902,51 @@ static inline u128 spu_cflts(u128 a, int i8) {
      r = vbicq_u32(r, vceqzq_u32(e));
      u128 out; memcpy(&out, &r, 16); return out;
  }
@@ -13038,7 +13077,7 @@ index 34c6c75..a89ac89 100644
  #else
  static inline u128 spu_fi(u128 a, u128 b)      { return spu_fi_ref(a, b); }
  static inline u128 spu_frest(u128 a)           { return spu_frest_ref(a); }
-@@ -2535,4 +2598,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
+@@ -2535,4 +2604,7 @@ static inline u128 spu_fsmh(u128 a) { return spu_fsmh_ref(a); }
  static inline u128 spu_fsmb(u128 a) { return spu_fsmb_ref(a); }
  #endif
  

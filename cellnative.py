@@ -1067,7 +1067,16 @@ def lift(tc, elf, work, log, rep, hot=None):
     recomp = os.path.join(work, "recompiled")
     stamp_path = os.path.join(work, "lift.stamp")
     hot_key = sha256(hot) if hot else ""
-    stamp = json.dumps({"elf": sha256(elf), "lifter": _lifter_key(tools), "chunk_lines": CHUNK_LINES, "hot": hot_key})
+    # CELLNATIVE_RESV_OPEN=1: lift with --resv-open-count, so every lwarx/ldarx reports itself and
+    # the runtime (with PS3RECOMP_PPU_RESV_OPEN_COUNT=1 in the game's settings) can skip its scan of
+    # every PPU context on writes to a line nobody else has reserved. The scan was half of a PPU job
+    # thread's CPU on SSX's first course (ppu_resv_break_line, ppu_stwcx32, ppu_stdcx64). Off: the
+    # stamp and the lift are as before.
+    resv_open = os.environ.get("CELLNATIVE_RESV_OPEN") == "1"
+    want = {"elf": sha256(elf), "lifter": _lifter_key(tools), "chunk_lines": CHUNK_LINES, "hot": hot_key}
+    if resv_open:
+        want["resv_open"] = True
+    stamp = json.dumps(want)
     if _same_lift(stamp_path, stamp) and os.path.exists(os.path.join(recomp, "lift.json")):
         with open(os.path.join(recomp, "lift.json")) as f:
             lstats = json.load(f)
@@ -1131,7 +1140,8 @@ def lift(tc, elf, work, log, rep, hot=None):
              "--hle-stubs", imports, "--output", recomp, "--chunk-lines", str(CHUNK_LINES),
              # the game's own memcpy/memset/strlen/memcmp, found by running them, call the phone's
              "--host-idioms"]
-            + (["--hot-functions", hot] if hot else []), rep, log=log, on_line=on_line)
+            + (["--hot-functions", hot] if hot else [])
+            + (["--resv-open-count"] if resv_open else []), rep, log=log, on_line=on_line)
     finally:
         stop.set()
     try:

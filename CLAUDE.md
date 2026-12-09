@@ -2196,6 +2196,36 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     median 11.5 us (27%). That is the kernel's own code plus the runtime recognising the program.
   So a tiny modifier costs about 40 us of code, nearly none of it in DMA. A call-graph profile of one SPU
   thread on the course (run86) is next, to say which code.
+- Run86 (8 December 23:28, pack X2, unattended, `simpleperf -g` on one SPU thread on the course, 20 s): of the
+  thread's running time the game's own jobs 38% (`job_surfaceanalysis_ridgiprocity` 17%, `job_skinpack`
+  9.5%), the runtime and libc 34.5%, the sound programs 16%, the job kernel 7%, the modifiers 1.6%. The
+  course's sound is not short of SPU time (the kernels sleep about half of it): it is a nearly serial chain
+  whose hops are the limit (12,800 sound jobs a second, about 78 us a hop; 188 blocks would need about 34).
+- Run88 (8 December 23:40, the same, on "Job Thread", the PPU thread that queues the next job after a sound
+  job's end): half of its CPU is the emulation of PPU reservations. `ppu_resv_break_line` 16%, `ppu_stwcx32`
+  12.5%, `ppu_stdcx64` 9.5%, `spu_coh_notify_write` 5%, `spu_lockline_lock` 4.4%; `syscall` (the
+  semaphores) 24%. Every write to a 128-byte line an SPU has reserved (the job queues are such lines: the
+  kernels poll them with GETLLAR) and every successful store-conditional walks all registered PPU contexts
+  (65 at most) to break their reservations.
+- The runtime has an opt-in for that already (`PS3RECOMP_PPU_RESV_OPEN_COUNT=1`, `ppu_resv_open_note` in
+  `runtime/ppu/ppu_loader.cpp`): each lwarx/ldarx counts itself open on its line, and a break skips the walk
+  when no other context has an open reservation there. It needs the PPU code lifted with
+  `--resv-open-count`, which the converter never passed. Now `CELLNATIVE_RESV_OPEN=1` in the converter's
+  environment does (`lift` in `cellnative.py`; the lift's stamp records it, so switching it re-lifts the PPU
+  code, about 30 minutes, and recompiles the game). In such a build, without the setting each note is one
+  branch, so the same pack is its own control. NOT yet run.
+- Its runs, written before them: pack Y (pack X2 lifted with `CELLNATIVE_RESV_OPEN=1`), two unattended runs on
+  the course with the job thread profiled at 140 s: run89 with `PS3RECOMP_PPU_RESV_OPEN_COUNT=1`, run90
+  without (the control on the same build).
+  - In run89's log `[ppu-resv] open reservation counts on`; in its profile `ppu_resv_break_line` under 3% of
+    the job thread (run88 16%), `ppu_stwcx32` and `ppu_stdcx64` together under 12% (22%). Run90's like run88's.
+  - The job threads' share of a core lower by a third or more in run89; the hop from a job thread running to
+    the next job's start shorter, so more sound jobs a second on the course. Sound on the course: run84 83
+    blocks a second at 70% of the clock or more; expected 10 to 30% more in run89 than in run90 at the same
+    clock. Not 188.
+  - What would show it wrong: a hang or a crash (a reservation that should have been broken and was not: a
+    lost update in the game's lock-free queues, which would show as jobs lost, the sound stopping for good,
+    or the game freezing), or no change in the profile (the walk was not the cost).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

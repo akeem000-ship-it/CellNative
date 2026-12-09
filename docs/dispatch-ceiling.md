@@ -175,3 +175,35 @@ What I am least sure of: whether offering one job to six kernels is safe in SSX'
 or whether the six-way claim races in a way the single-group path does not. The 6 December run
 did it for three minutes with "no fault in the game", which is encouraging but is not the same
 as correct. That question belongs to whoever reads the claim path, not to me.
+
+---
+
+## Added 9 December, 08:40: both items answered, one prediction wrong
+
+The branch ran both checks within the hour.
+
+**The silent seconds are the game's own quiet** (commit 19692b3): each stretch fades out over
+two seconds, the music stream keeps reading, and the mixer chain runs at its fastest inside one.
+So sound is now scored over sounding seconds — 76 of 188 blocks a second, a 2.5× deficit. The
+guess above that every figure was low by about a third was too generous; the correction is
+small, but the denominator is now known.
+
+**The broadcast added no job starts** (run106, commit 74cb24a). The prediction in this note was
+30% or more, so that is wrong, and by this note's own test the job-start ceiling is not lifted
+that way.
+
+What the run found instead is the better result: the PPU job threads spend the stretches with
+no SPU job **spinning on the reservation slot lock, about 90% of their samples, held by a thread
+blocked on the lock-line lock.** A lock convoy. Parking that lock after a 20 µs spin took the
+job threads' spin from 10% of samples to 0.3% and removed every stretch of 5 ms or more with no
+SPU job running (run107). Sound 79 to 84 blocks a second, inside the window spread, and the park
+is the default.
+
+So the dispatch reading in this note holds — run107 then measured, directly, that of the 9.8 ms
+a block with no sound job running, 8.5 ms have three or more of the six kernels free, and the
+chain waits for its next job to be queued rather than for SPU capacity. The route to it was not
+the one proposed here.
+
+The arithmetic continues in `docs/hop-budget.md`, which decomposes the block's 16.8 ms and
+corrects the hop-budget figure given in conversation (a 34 µs hop target, which wrongly treated
+the jobs as free).

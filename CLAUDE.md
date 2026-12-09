@@ -2962,6 +2962,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     the PGO pack has those eight files at -O0: none of them holds a function of the hot list (those are in
     `ppu_recomp_hot.cpp`), but run109 against run105 then differs in more than PGO on the PPU side. The SPU
     figures run109 is scored on (cycles a sound job) do not involve those files.
+  - That restart compiled everything and failed at the link (17:44): `ld.lld: ... (.eh_frame): PC offset is too large`.
+    With the counters in, the lifted PPU code's objects hold 2.66 GB of machine code (`llvm-size`, summed), against
+    about 1.0 GB in a normal `libmain.so` (`.text` 0x4120C114); the runtime, the SPU code and the job programs 0.13 GB
+    with counters. A library over 2 GB cannot be linked with 32-bit `.eh_frame` offsets, and would be no use on a
+    phone anyway. So a counting build now leaves ALL lifted PPU code (`ppu_recomp_*.cpp`) without counters
+    (`NOPGO_SNIPPET` in `cellnative.py` globs them; `pgo_skip_sources.txt` still adds any other file). The PGO pack's
+    counts then cover the runtime, the SPU code and the 354 job programs, which is where run109's predictions are
+    (cycles a sound job, the kernel's and the runtime's functions in an SPU thread's profile); its PPU code is built as
+    in any pack. The round-trip and sound predictions lean on the runtime's PPU-side functions (the semaphores, the
+    reservations), which are counted. Restarted at about 17:50 with the eight crashing files at -O0
+    (`o0_sources.txt`; `025` and the hot file taken off it, they compile at their normal settings).
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that

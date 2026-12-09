@@ -1266,19 +1266,26 @@ endif()
 """
 
 
-# A counting build (PGO): files the compiler crashed on with the counters in (NDK r28c's clang
-# crashes in the register coalescer on some of SSX's huge lifted functions with
-# -fprofile-generate, even with that function left out: its inlined callees bring their counters)
-# are listed in <work>/pgo_skip_sources.txt and compiled without the counters. They then get no
-# play data; nothing else about them changes. Only in a counting build.
+# A counting build (PGO) leaves the lifted PPU code (ppu_recomp_*.cpp) without counters: with them
+# SSX's PPU code grew from about 1.0 to 2.7 GB of machine code, more than one library can hold
+# (ld.lld: ".eh_frame: PC offset is too large"), and NDK r28c's clang crashed in the register
+# coalescer on some of its huge functions. So the counts cover the runtime, the SPU code and the job
+# programs (0.13 GB with counters); the PPU code is compiled as in any build and gets no play data.
+# Other files the compiler crashed on with the counters in are listed in
+# <work>/pgo_skip_sources.txt and compiled without them too. Only in a counting build.
 NOPGO_SNIPPET = r"""
 set(CELLNATIVE_NOPGO_LIST "${CMAKE_CURRENT_SOURCE_DIR}/../pgo_skip_sources.txt")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CELLNATIVE_NOPGO_LIST}")
-if(CELLNATIVE_PGO_GENERATE AND EXISTS "${CELLNATIVE_NOPGO_LIST}")
-    file(STRINGS "${CELLNATIVE_NOPGO_LIST}" CELLNATIVE_NOPGO_SOURCES)
+if(CELLNATIVE_PGO_GENERATE)
+    file(GLOB CELLNATIVE_NOPGO_SOURCES "${RECOMP_DIR}/ppu_recomp_*.cpp")
+    if(EXISTS "${CELLNATIVE_NOPGO_LIST}")
+        file(STRINGS "${CELLNATIVE_NOPGO_LIST}" _listed)
+        list(APPEND CELLNATIVE_NOPGO_SOURCES ${_listed})
+        list(REMOVE_DUPLICATES CELLNATIVE_NOPGO_SOURCES)
+    endif()
     if(CELLNATIVE_NOPGO_SOURCES)
         list(LENGTH CELLNATIVE_NOPGO_SOURCES _n)
-        message(STATUS "CellNative: ${_n} lifted file(s) built without the counting build's counters")
+        message(STATUS "CellNative: ${_n} file(s) built without the counting build's counters (the lifted PPU code)")
         set_property(SOURCE ${CELLNATIVE_NOPGO_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-fno-profile-generate")
     endif()
 endif()

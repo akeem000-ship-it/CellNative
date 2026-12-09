@@ -2385,6 +2385,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     threads holding the core. Not shown: the timeline does not record cores.
   - The 1 ms timeouts of the job threads in run93's stalls follow from the same delay: a proxy more than 1 ms late
     lets the waiting job thread's own timer run out first.
+- Where the hand-out threads run (run95, sampled live: `/proc/<pid>/task/<tid>/stat` read in a loop for 20 s on
+  the course, about 1,600 samples a thread): job thread 0 on core 5 82% of samples, job thread 1 on core 4 80%, the
+  proxy and the Audio Job Thread on 4-5 80% and 73%. Each job thread was in state R (running or ready) 43% of
+  samples, the proxy 25%. The renderer (`rsx render`) sat on core 7 57% of samples. So the scheduler packs the hand-out
+  threads onto the two mid cores of their four (4-7) and leaves the big cores 6-7 to the renderer, and priority does not
+  change that (run96).
+- The hand-out threads' cores in windows (pack Z5 = pack Z4 + this, in `native/android_entry.cpp`, compiled into the
+  build tree, NOT yet run): `CELLNATIVE_HANDOUT_CORES=<cores>` puts the four hand-out threads on those cores, and with
+  `CELLNATIVE_HANDOUT_CORES_TOGGLE=<s>` on the cores each had at first sight and on those in turn (their own first),
+  moved at the report thread's 5 s ticks; the log says `[cellnative] hand-out cores at T s: N threads on C (window W)`.
+  - The run, written before it: unattended, N21's settings plus `CELLNATIVE_HANDOUT_CORES=6-7`,
+    `CELLNATIVE_HANDOUT_CORES_TOGGLE=20`, the timeline at 130 s (their own cores, 4-7) and 150 s (6-7).
+  - Predicted if the packing onto 4-5 is what they wait for: in 6-7 windows the four's `[runq]` wait under half of the
+    windows beside them (run96: job threads 150 to 163 ms a second, the proxy 122 to 133); queue 0's events reaching
+    the proxy 100 us or more late under 50 in the 150 s window (run96: 106 and 119); sound on the course 10 to 25%
+    more blocks a second in 6-7 windows.
+  - The cost to watch: the renderer shares 6-7 with them, so `rsx render` and `LoopRender` waiting more and the
+    course's frame rate lower by more than 5% in 6-7 windows; and the big cores cost more power a unit of work
+    (not readable per window).
+  - What would show it wrong: the four's wait unchanged on 6-7. Then it is not where they are packed but the wake
+    itself (a core leaving idle, or the scheduler's wake path), and placement is not the lever.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

@@ -940,6 +940,21 @@ static void* cpu_report_thread(void* arg)
         return nm.compare(0, 8, "ppu Job ") == 0 || nm.compare(0, 13, "ppu Audio Job") == 0;
     };
     auto handout_nice = [&]() { return (ho_tog > 0 && !(ho_window & 1)) ? -4 : ho_nice; };
+    /* CELLNATIVE_HANDOUT_CORES=<cores>: the same four threads on those cores. On the first course (run95,
+     * sampled from /proc) both job threads sat on core 4 or 5 and the proxy and the Audio Job Thread on 4-5
+     * about 80% of the time, while 6-7 carried little but the renderer: the scheduler packs them onto
+     * the mid cores, and nice did not change their wait (run96). With CELLNATIVE_HANDOUT_CORES_TOGGLE=<s>:
+     * the cores each thread had at first sight and those cores in turn, windows of that many seconds
+     * (their own first), moved at this thread's 5 s ticks; the log marks each move. */
+    const char* const hc_s = getenv("CELLNATIVE_HANDOUT_CORES");
+    const char* const hc_tog_s = getenv("CELLNATIVE_HANDOUT_CORES_TOGGLE");
+    cpu_set_t hc_set;
+    const bool hc_on = hc_s && parse_cores(hc_s, &hc_set);
+    const int hc_tog = hc_on && hc_tog_s ? atoi(hc_tog_s) : 0;
+    int hc_window = 0;
+    double hc_since = 0;
+    std::map<int, cpu_set_t> hc_own;        /* the hand-out threads seen, with the cores they had */
+    auto hc_mine = [&]() { return !(hc_tog > 0 && !(hc_window & 1)); };
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
     const char* const runq_s = getenv("CELLNATIVE_RUNQ");
@@ -963,6 +978,18 @@ static void* cpu_report_thread(void* arg)
                 for (int tid : ho_set) set += setpriority(PRIO_PROCESS, (id_t)tid, handout_nice()) == 0;
                 printf("[cellnative] hand-out priority at %.0f s: %d threads at nice %d (window %d)\n",
                        (mono_ns() - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1e9, set, handout_nice(), w);
+            }
+        }
+        if (hc_tog > 0) {
+            hc_since += secs;
+            const int w = (int)(hc_since / hc_tog);
+            if (w != hc_window) {
+                hc_window = w;
+                int moved = 0;
+                for (auto& kv : hc_own) moved += sched_setaffinity(kv.first, sizeof(cpu_set_t), hc_mine() ? &hc_set : &kv.second) == 0;
+                printf("[cellnative] hand-out cores at %.0f s: %d threads on %s (window %d)\n",
+                       (mono_ns() - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1e9, moved,
+                       hc_mine() ? hc_s : "their own cores", w);
             }
         }
         if (tog_on) {
@@ -1022,6 +1049,15 @@ static void* cpu_report_thread(void* arg)
                 const bool ok = setpriority(PRIO_PROCESS, (id_t)tid, nv) == 0;
                 printf("[cellnative] %s (tid %d): hand-out thread at nice %d%s%s (CELLNATIVE_PRIO_HANDOUT)\n", name.c_str(), tid, nv,
                        ok ? "" : " refused: ", ok ? "" : strerror(errno));
+            }
+            if (hc_on && handout_name(name) && !hc_own.count(tid)) {
+                cpu_set_t own;
+                if (sched_getaffinity(tid, sizeof own, &own) != 0) CPU_ZERO(&own);
+                if (CPU_COUNT(&own) == 0) for (int c = 0; c < CPU_SETSIZE && c < 64; c++) CPU_SET(c, &own);
+                hc_own[tid] = own;
+                const bool ok = !hc_mine() || sched_setaffinity(tid, sizeof hc_set, &hc_set) == 0;
+                printf("[cellnative] %s (tid %d): hand-out thread on %s%s%s (CELLNATIVE_HANDOUT_CORES)\n", name.c_str(), tid,
+                       hc_mine() ? hc_s : "its own cores", ok ? "" : " refused: ", ok ? "" : strerror(errno));
             }
             if ((spu_cores_on || spu_cap > 0) && name.compare(0, 3, "spu") == 0 && spu_set.insert(tid).second) {
                 const cpu_set_t* const cs = (tog_on && (tog_window & 1)) ? &spu_alt : &spu_cores;

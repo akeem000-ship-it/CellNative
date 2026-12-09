@@ -1863,6 +1863,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     Then the next suspects are the texture lookups (ten a pixel in pipe 194) and full precision.
   - What would show the rewrite wrong: a picture that changes every 20 s (to the owner's eye later,
     or a frame rate that falls in the plain windows), a `fragment translation failed` line, a crash.
+- Plain registers in windows, run (8 December 19:33, run70, pack P, unattended: started from the PC,
+  the replay of `course1` from its snapshot, nobody at the phone, no fan; a cool start at chip 27.6 C,
+  skin 26.5 C; `complete after 270s`, `replay finished`, no fault). Scored as written before it:
+  - All GPU work a frame on the course: 41.9 ms in normal windows, 13.8 ms in plain ones (33% kept;
+    the flat program in run68 kept 27%). The heaviest passes, draw counts about the same: pass 25
+    8.8 -> 1.4 ms (16%), pass 24 7.9 -> 0.9 (11%), pass 17 4.7 -> 0.9 (19%), pass 76 8.2 -> 1.1
+    (14%). Every window of a kind alike (normal 39.2 to 47.0, plain 12.5 to 16.4).
+  - So the arrays were kept in memory, and they were most of the course's GPU time: by the rule
+    written before it, under 70% kept. Nearly all that the flat program removed in run68, the plain
+    registers remove too, with the game's own shading.
+  - The frame rate: 26.3 fps on the course in plain windows against 19.3 in normal ones (29.1 in the
+    first plain window, 23 to 25 later as the phone warmed to level 1 and 2). With the GPU at 14 ms
+    the frame is now held by the CPU side, as run68's flat windows showed.
+  - The picture: the rewrite renames registers and nothing else (checked text for text against an
+    independent rewrite over all 238 programs), so it should look the same; nobody saw it in this
+    run. The log said once that a program not in the expected shape was left as it was (how many is
+    not counted).
+  - Next, written before it: plain registers for every program (`PS3RECOMP_VK_PLAIN_REGS=1`) as the
+    base, and the h registers at half precision in 20 s windows against it
+    (`PS3RECOMP_VK_TOGGLE_PS=half`), with screenshots in both kinds of window for the owner to
+    compare. Making plain registers the default is the owner's call, after they have seen the picture.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

@@ -2293,6 +2293,24 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - The cost to watch: the picture. The PPU threads now share two cores with kernels; if the course's frame
     rate falls by more than 10% or `[runq]` shows the render or game threads waiting more, the overlap is
     wrong and the next try is the kernels on 0-5 and the rest on 6-7 only.
+- Pack Z's second pair (02:21 to 02:41, the run script now retrying a run that never reaches the course): run92
+  (second key) reached the course only at about 170 s, so its fixed timeline windows fell on the menus and the
+  load; run93 (control) was on the course at 120 and 180 s. They do not compare. Run93 gives the control's
+  figures on the course: from the last MFC command to a job's start (the claim) median 3.0 us, 75% 8.2, 90% 12;
+  a modifier's cycle 32 to 37 us at the median; a job left to a looking SPU started 29 to 33 us after it was
+  queued. Two drifted replays in a row on the same pack (and two more before) make run-against-run pairs on the
+  course unreliable: the replay is not good enough to carry this A/B.
+- So the A/B goes inside one run (pack Z2, compiled, NOT yet run): `SPU_MODULE_KEY2_TOGGLE=<s>` turns the second
+  key off and on in turn, windows of that many seconds (off first), and every 10 s `[spu-claim]` gives for each
+  mode the claims, how many found nothing, the candidates each compared (past both keys) and the time each took
+  (measured around the claim). `spu_module_claim` in `runtime/spu/spu_channels.c`, in the patch.
+  - The run, written before it: unattended, N21's settings plus `SPU_MODULE_KEY2_TOGGLE=20`, read on the course.
+  - Candidates compared a claim: 50 or more with the key off (half of the 212-program group for a modifier, fewer
+    for others), under 3 with it on. Time a claim: 3 to 10 us off, under 1.5 us on.
+  - Sound on the course, "on" windows against the "off" windows beside them (first 2 s of each left out): 5 to
+    15% more blocks a second. Small against the spread between windows; the claim figures are the test.
+  - What would show it wrong: the same candidates and time in both modes (then the cost is elsewhere in the
+    claim), or claims that find nothing far more often with the key on (a key that refuses its own program).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

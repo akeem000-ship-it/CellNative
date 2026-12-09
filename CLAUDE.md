@@ -2506,6 +2506,36 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     naps): their wall time is CPU time on the SPU thread, so a cut in their CPU is a cut in the chain; it is the
     reading of it that is too coarse here.
   - The index stays on (the default): it gives the walk's answer and takes the lookups out of the profile.
+- A job's cost in CPU cycles (run98 and run99, at the desk; `perf_cycles_per_job.py` in the scratchpad: simpleperf's
+  cpu-cycles counts summed over the samples in each kind of job on spu1, divided by its jobs; unlike wall time it does
+  not move with the clock limit). This is the measure for "cost per job" from here on.
+  - A modifier job: 77,000 to 84,000 cycles with the walk (run98's two windows, run99's walk window), 73,000 with the
+    (address, image) index (run99's index window): 7 to 13% less, as predicted for the cycle, across runs.
+  - One block of sound on the course, by program (run99's 150 s window, 177 blocks in its 4 s; cycles a job on spu1
+    times jobs a block over all six kernels). A job is counted from its program's start to the kernel's next record,
+    and the sound programs call each other inside a job, so `spuroute`'s and `spuhighshelfiir2`'s jobs carry the
+    decoder's and the resampler's work: `spuroute` 3.9 million cycles a block, `spusend` 3.8, `spuhighshelfiir2` 3.7,
+    `spureverbir1` 1.8, `spucompressor1` 1.5, `spupan2d1` 1.1, `spupan3d` 1.0, `spusubmix` 0.9, `spudecealayer3` 0.8,
+    `spumixer` 0.6, `spugain` 0.4: about 19.5 million cycles a block, so 188 blocks a second would need about 3.7
+    billion cycles a second, about 1.7 cores at the 2.2 GHz the course runs at, on kernels the game's own jobs
+    share (`job_surfaceanalysis_ridgiprocity` 15 million cycles a job, `job_skinpack` 2.8 million).
+  - Where the sound jobs' samples go, by the lifted function nearest the leaf: `spudecealayer3` (EA's Layer 3 decoder)
+    25%, `spumixer` 23% (most of it the runtime it calls: DMA, channels, the drain), `spucompressor1` 10%,
+    `spuresample` 7%, `spureverbir1` 6%, `spusend` 5%. Single functions: `spucompressor1@16B0` 7.7%,
+    `spuresample@1108` 5.7%, `spudecealayer3@5B68` 5.6%, `@C1BC` 4.9%, `@B3A8` 3.8%. Over all job time the lifted
+    program code is 69 to 77%, the runtime 18 to 24%.
+  - So the cost per job is now mostly the lifted SPU code itself. Read in `spucompressor1@16B0` (the merged function,
+    about 2,400 SPU instructions): 62,654 ARM instructions, 8,428 loads and 3,016 stores, about 26 ARM instructions for
+    each SPU instruction. The lifter keeps every SPU register in `ctx->gpr` (memory) and reaches local store through
+    `ctx->ls`, a plain byte pointer, so the compiler must assume every local-store write can change any register and
+    `ctx->ls` itself, and reloads them. The job programs are compiled at -O2 (the -O3 before it is overridden); in
+    functions this size clang leaves `spu_ls_read128` uninlined at 63 places, `spu_csflt` at 37, `spu_shufb` at 5.
+    The float fix-ups (`spu__fm_fix`, `spu__fma_fix`, `spu__fa_fix`, 978 call sites) are in cold sections and run
+    only for the rare values that need them.
+  - The lever this names, not built: the lifter keeping SPU registers in C locals within a function (written back at
+    calls, channel operations and exits), so the compiler can hold them in host registers. Estimated, not measured:
+    a large share of those loads and stores go, and the sound programs might run two or more times faster. It is a
+    change to every lifted program and needs its own test against the current lift before any run.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

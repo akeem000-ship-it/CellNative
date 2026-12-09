@@ -2762,6 +2762,29 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   (10% 51, 90% 104) of 188, a deficit of about 2.5 times. The `[audio-feed]` medians in these notes wrote no line for a
   silent second, so they already left them out and are not low by a third. The quiet stretches are also why a 20 s
   window's mean swings: `score_prio.py` and later scorings give the sounding-seconds figure beside the plain one.
+- The broadcast on purpose (`docs/dispatch-ceiling.md`, its second point; in `runtime/spu/spu_channels.c`, in the
+  patch; compiled with the build's flags, no warning; NOT yet run): `SPU_HOT_NEWS_BROADCAST=1` makes a piece of news (a
+  raised job count, a list's first job) wake every kernel of the group that sleeps for news, instead of one, and not
+  leave it to one that is looking; `SPU_HOT_NEWS_BROADCAST_TOGGLE=<s>` alternates off and on (off first), each change
+  logged `[spu-bcast] broadcast ON/off at T s (window W, monotonic N ns); so far P pieces broadcast, K sleepers woken`.
+  The job is still taken by the guest's own claim, which all idle kernels race for on a PS3 too. This is the 6 December
+  accident (every kernel a group of its own) done deliberately: there job starts rose from 12,673 to 19,125 a second
+  and the round trip's 90th percentile fell from 465 to 131 us.
+  - The run, written before it: unattended, N34B (the course, timeline windows at 130 and 150 s, the trace, the profile
+    of spu1) plus `SPU_HOT_NEWS_BROADCAST_TOGGLE=20`, on the pack after Z12. Read on the course, the first 2 s of each
+    window left out, sound over sounding seconds.
+    - Job starts a second (`[spu-jobs]` claims every 10 s, and the timeline window that falls in an "on" window against
+      the one in an "off" window): 30% or more up in broadcast windows. If not, the broadcast does not reach the kernels
+      and nothing else can be read.
+    - The round trip through the PPU (`ftrace_hops.py`): its 90th percentile well down in the "on" timeline window; the
+      median may barely move.
+    - Sound on the course: blocks with sound a second (sounding seconds) more than 10% up in "on" windows against the
+      "off" windows beside them. The arithmetic in `docs/dispatch-ceiling.md` says positive; every hand-off cost
+      removed so far (the claim's key, the reservation walk, the hand-out threads' cores) left it flat, so I expect a
+      small gain at most: under 10%.
+    - The cost: the SPU threads' share of a core and the process's CPU up in "on" windows (6 December: CPU 316 to 454%);
+      `[spu-hot] news:` wakes far up. Frame rate: no change expected.
+    - What would show the job-start ceiling wrong: starts up 30% and sound flat.
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

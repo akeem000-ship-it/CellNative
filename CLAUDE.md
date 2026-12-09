@@ -2311,6 +2311,31 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     15% more blocks a second. Small against the spread between windows; the claim figures are the test.
   - What would show it wrong: the same candidates and time in both modes (then the cost is elsewhere in the
     claim), or claims that find nothing far more often with the key on (a key that refuses its own program).
+- The second key in windows, run (9 December 02:50, run94, pack Z2, unattended, N21 + `SPU_MODULE_KEY2_TOGGLE=20`,
+  on the course from about 60 s, 240 s, no fault). Scored against what was written before it:
+  - Candidates compared a claim on the course: key off 20 to 35 (in the menus 1.3 to 5), key on 0.9 to 1.0.
+    Predicted 50 or more off: fewer, but the cut is as large as expected.
+  - Time a claim (measured around it): off 3.5 to 4.7 us on the course, on 1.8 to 2.4 us. Predicted under 1.5
+    on: WRONG, about 2 us remain, which is the comparison of the one right program's whole code.
+  - Claims that found nothing: the same share in both modes (about a third on the course), so the key refuses
+    no program of its own.
+  - Sound on the course: "on" seconds 66.8 blocks a second (61 s), "off" 73.1 (49 s). The prediction (5 to 15%
+    more) is WRONG: no gain, if anything the other way, within the spread between windows.
+  - So the claim is about 2 us cheaper and the chain does not move. The second key stays on (it is the default;
+    `SPU_MODULE_KEY2=0` turns it off), as a cheaper claim with no cost seen, but it is not a lever for the sound.
+    Like the reservation walk (run89/run90), a cost on the chain's path that was measured away without the
+    sound changing: the course's sound is not held by the SPU side's own handling of a job.
+- The SPU threads' cores in windows (pack Z3 = pack Z2 + this, in `native/android_entry.cpp`, compiled into the
+  build tree, NOT yet run): `CELLNATIVE_CORES_SPU_TOGGLE=<s>` with `CELLNATIVE_CORES_SPU_ALT=<cores>` puts the SPU
+  threads on their own cores (the split's 0-3) and on the other set in turn, windows of that many seconds, moved
+  at the report thread's 5 s ticks; the log says `[cellnative] core toggle at T s: N SPU threads on cores C
+  (window W)` at each move. The six-core test (written above, after run85) inside one run instead of a pair.
+  - The run, written before it: unattended, N21's settings with `CELLNATIVE_CORES_SPU_TOGGLE=20`,
+    `CELLNATIVE_CORES_SPU_ALT=0-5` (the rest stays on 4-7 by the split), the timeline at 130 s (a 0-3 window) and
+    150 s (a 0-5 window). The predictions are those of the six-core test: late wakes under 10% of wakes in the
+    0-5 window (20% in run85), the SPU kernels' `[runq]` wait down by half or more in 0-5 windows, sound on the
+    course 10 to 25% more blocks a second in 0-5 windows than in the 0-3 windows beside them; the cost to watch,
+    the course's frame rate (`[RSX FPS]`) more than 10% lower in 0-5 windows, or the render threads' `[runq]` up.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

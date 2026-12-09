@@ -913,6 +913,16 @@ static void* cpu_report_thread(void* arg)
     const char* const spu_cap_s = getenv("CELLNATIVE_CLOCK_CAP_SPU");
     const int spu_cap = spu_cap_s ? atoi(spu_cap_s) : 0;
     std::set<int> spu_set;                  /* the SPU threads that have theirs */
+    /* CELLNATIVE_CORES_SPU_TOGGLE=<s> with CELLNATIVE_CORES_SPU_ALT=<cores>: the SPU threads on their cores and
+     * on the other set in turn, windows of that many seconds (their own first), moved at this thread's 5 s
+     * ticks; the log marks each move with its time. An A/B of the placement on one stretch of play. */
+    const char* const tog_s = getenv("CELLNATIVE_CORES_SPU_TOGGLE");
+    const char* const alt_s = getenv("CELLNATIVE_CORES_SPU_ALT");
+    cpu_set_t spu_alt;
+    const int tog = tog_s ? atoi(tog_s) : 0;
+    const bool tog_on = tog > 0 && spu_cores_on && alt_s && parse_cores(alt_s, &spu_alt);
+    int tog_window = 0;
+    double tog_since = 0;
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
     const char* const runq_s = getenv("CELLNATIVE_RUNQ");
@@ -927,6 +937,18 @@ static void* cpu_report_thread(void* arg)
         clock_gettime(CLOCK_MONOTONIC, &t1);
         const double secs = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
         t0 = t1;
+        if (tog_on) {
+            tog_since += secs;
+            const int w = (int)(tog_since / tog);
+            if (w != tog_window) {
+                tog_window = w;
+                const cpu_set_t* set = (w & 1) ? &spu_alt : &spu_cores;
+                int moved = 0;
+                for (int tid : spu_set) moved += sched_setaffinity(tid, sizeof *set, set) == 0;
+                printf("[cellnative] core toggle at %.0f s: %d SPU threads on cores %s (window %d)\n",
+                       (mono_ns() - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1e9, moved, (w & 1) ? alt_s : spu_cores_s, w);
+            }
+        }
         std::vector<std::pair<double, std::string>> rows;
         std::map<int, unsigned long long> now;
         double total = 0, runq_total = 0;
@@ -968,7 +990,8 @@ static void* cpu_report_thread(void* arg)
                 if (game || own) setpriority(PRIO_PROCESS, (id_t)tid, game ? -4 : 10);
             }
             if ((spu_cores_on || spu_cap > 0) && name.compare(0, 3, "spu") == 0 && spu_set.insert(tid).second) {
-                const bool c_ok = !spu_cores_on || sched_setaffinity(tid, sizeof spu_cores, &spu_cores) == 0;
+                const cpu_set_t* const cs = (tog_on && (tog_window & 1)) ? &spu_alt : &spu_cores;
+                const bool c_ok = !spu_cores_on || sched_setaffinity(tid, sizeof *cs, cs) == 0;
                 const int c_err = errno;
                 const bool k_ok = spu_cap <= 0 || set_clock_cap(tid, spu_cap);
                 const int k_err = errno;

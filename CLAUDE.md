@@ -2933,10 +2933,10 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
 - The PGO counting build stopped at 545 of 1,136 steps (9 December 14:26): the run script's own four-hour limit, not a
   fault. Its PPU files take 15 to 35 minutes of CPU each with the counting instrumentation, and the PC slept from about
   10:04 to 12:11 (a helper now keeps it awake while a pipeline runs). Ninja keeps what was compiled; the restart carries on.
-  At 15:25 the restart had 58 of its remaining 560 steps done (about one a minute); the phone was not on USB.
+  At 15:25 the restart had 58 of its remaining 560 steps done (about one a minute); the phone was not on USB. At 16:25 it had 312 of the 560 (the PPU files came faster than the first ones); the phone was still not on USB.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
-  42,619 and `vmx_vnmsubfp` at 22,172; each is a scalar loop over four lanes that clang does not inline in files that
+  42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that
   size, and `vmx_vmaddfp` was 20% of the job threads' samples in the game's PPU job (`func_00D4C6DC`). The draft keeps
   the scalar ones as `_ref` and gives `vmx_vaddfp`, `vmx_vsubfp`, `vmx_vmaddfp` and `vmx_vnmsubfp` four-lane NEON forms
   on arm64 (`rev32` for the big-endian lanes, VSCR[NJ]'s flushes in integer arithmetic, `vfmaq_f32`, the NaN rules as

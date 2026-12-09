@@ -2272,6 +2272,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - What would show it wrong: a program claimed less often or not at all in run92 (a key that refuses its
     own program), a hang or a crash, or the stretch before a job's start unchanged (the time was not the
     candidates).
+- Pack Z's first pair (9 December 02:10 and 02:15) is void: run93 (the second key off) never left the menus
+  (the replay lost a press; `[RSX gpu]` 5 to 6 ms a frame throughout), and the run script did not pull the
+  timeline files, so run92's were overwritten by run93's. Run92 itself: 156 to 171 programs claimed in 10 s on
+  the course, as run84 (169 to 177), so the second key lost no program that run shows. The script now pulls
+  and clears the timelines; the pair is run again.
+- Why a woken SPU sometimes starts its job a millisecond late (run85's timeline, `ftrace_lostwake.py` in the
+  scratchpad): every such nap ends "woken", none times out, but 173 of 877 end 100 us or more after the wake
+  (median 337 us, 90% 1.5 ms; a nap asked for 100 us lasted 1.4 ms). The thread is woken and gets no core.
+  The core split keeps the six SPU kernels on four cores (0-3); of the late wakes 35% came while four or more
+  other kernels were in a job, of the timely ones 9% (three or more: 64% against 23%). So when the game's
+  long jobs hold four kernels, a sound kernel woken for the chain's next job waits for a time slice.
+- The test for it, written before it runs: pack Z with the claim setting that wins, plus
+  `CELLNATIVE_CORES_SPU=0-5` and `CELLNATIVE_CORES=4-7` (six cores for the six kernels; the PPU threads and the
+  renderer keep 4-7, so they share 4 and 5 with two kernels), the course's timeline windows as run85.
+  - Late wakes (100 us or more after the wake) under 10% of wakes (run85: 20%); `[runq]` the SPU kernels'
+    wait a second down by half or more.
+  - The course's dead stretches with 5 or 6 kernels in a job shorter, and sound on the course 10 to 25% more
+    blocks a second than its control at the same clock.
+  - The cost to watch: the picture. The PPU threads now share two cores with kernels; if the course's frame
+    rate falls by more than 10% or `[runq]` shows the render or game threads waiting more, the overlap is
+    wrong and the next try is the kernels on 0-5 and the rest on 6-7 only.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

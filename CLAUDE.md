@@ -2038,6 +2038,34 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     tried on the course.
   - Next, a measurement: a call-chain profile of one SPU thread on the course (run78), for where a small
     job's 27 us go.
+- Who the course's sound waits for (the same timeline window; `ftrace_soundchain.py` and
+  `ftrace_longwait_who.py` in the scratchpad). Correction to the note above: the serial run of
+  `..._exec.ddf` jobs is the game's own work, not the sound's (sound programs are named `spu*`).
+  - The sound jobs alone: 7,080 in the second; from a sound job's end to the next sound job's start,
+    275 waits of 500 us or more made 494 ms, and in nearly all of them some kernel was asleep or
+    looking (the next job was not ready). In the logos the long waits are one a block (188, the mixer
+    ahead and idle until the next period); on the course they are about six a block.
+  - Of the 565 waits of 150 us or more (573 ms), 119 (161 ms) end soon after the Audio Job Thread's 1 ms
+    wait ran out, its work ready and nobody telling it; most of the rest follow a post to Job Thread 0
+    or 1 (the hand-off through the PPU).
+  - The SPU thread's own profile on the course (run78, one SPU thread, 20 s from 160 s, on pack U):
+    the game's `job_surfaceanalysis_ridgiprocity` 16%, the kernel's scan 6%, `job_skinpack` 6%, then
+    the runtime's own costs a job: `spu_step` 3.0, `spu_module_claim` 2.9, `sched_yield` 2.7,
+    `memmove` 2.7, `spu_drain_call` 2.5, `syscall` 2.4, `spu_idle_after_cmd` 2.3, `spu_wrch` 2.2,
+    `spu_lookup` 1.6. (Pack V's convert failed: the disk was full at its last step, so run78 had pack U
+    and no one-run settings file.)
+- The short waits in windows (pack V2 = pack U + the one-run settings file + this, NOT yet run):
+  `PS3_SEM_SHORT_TOGGLE=<s>` with `PS3_SEM_SHORT_US=<n>`: the cap on 1 ms semaphore waits applies only
+  in every second window of that many seconds (off first); the log says `[sem-short] the short waits
+  ON/off at T s (window W)`. `runtime/syscalls/sys_semaphore.c`, in the patch.
+  - The run, written before it: unattended, run77's settings with `PS3_SEM_SHORT_US=100`,
+    `PS3_SEM_SHORT_TOGGLE=20`, 270 s. Read on the course: `[audio-feed]` blocks a second in "on" windows
+    against the "off" windows beside them, the first 2 s of each window left out.
+  - Expected if the Audio Job Thread's timer holds the sound: 10 to 25% more blocks a second in "on"
+    windows on the course (about 160 of 573 ms waited, cut to a tenth), and no change in the logos
+    (already 188). Cost: the three job threads wake up to 10,000 times a second each; `[cpu]` higher
+    for them in "on" windows by 5 to 15% of a core each.
+  - What would show it wrong: "on" windows within the spread of "off" ones on the course.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

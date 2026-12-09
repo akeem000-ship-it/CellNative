@@ -11292,6 +11292,7 @@ diff --git a/runtime/syscalls/sys_semaphore.h b/runtime/syscalls/sys_semaphore.h
  typedef struct sys_semaphore_info {
      int      active;
 diff --git a/runtime/syscalls/sys_semaphore.c b/runtime/syscalls/sys_semaphore.c
+index 196e18b..9ca5187 100644
 --- a/runtime/syscalls/sys_semaphore.c
 +++ b/runtime/syscalls/sys_semaphore.c
 @@ -10,6 +10,7 @@
@@ -11453,7 +11454,7 @@ diff --git a/runtime/syscalls/sys_semaphore.c b/runtime/syscalls/sys_semaphore.c
  int64_t sys_semaphore_wait(ppu_context* ctx)
  {
      ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
-@@ -412,6 +543,29 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
+@@ -412,6 +543,53 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
       * for a timeout past about 21 days; 2^63, say, comes out as "already
       * passed". Beyond 2^40 us (12.7 days) is indistinguishable from forever. */
      if (timeout_us > (1ull << 40)) timeout_us = 0;
@@ -11477,13 +11478,37 @@ diff --git a/runtime/syscalls/sys_semaphore.c b/runtime/syscalls/sys_semaphore.c
 +            if (v) { fprintf(stderr, "[sem] timed waits of up to 1 ms wait at most %d us (PS3_SEM_SHORT_US)\n", v); fflush(stderr); }
 +            s_short = v;
 +        }
-+        if (s_short && timeout_us && timeout_us <= 1000 && timeout_us > (uint64_t)s_short) timeout_us = (uint64_t)s_short;
++        /* PS3_SEM_SHORT_TOGGLE=<s>: the cap above applies only in every second window of that
++         * many seconds (off first), so one run compares the two over the same stretch of play.
++         * The log says "[sem-short] the short waits ON/off at T s (window W)" at each change. */
++        static double s_toggle = -1.0, s_t0;
++        static long s_window = -1;
++        if (s_toggle < 0.0) {
++            const char* e = getenv("PS3_SEM_SHORT_TOGGLE");
++            s_toggle = e ? atof(e) : 0.0;
++            if (s_toggle > 0.0 && s_toggle < 2.0) s_toggle = 2.0;
++            struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++            s_t0 = ts.tv_sec + ts.tv_nsec / 1e9;
++            if (s_short && s_toggle > 0.0)
++                fprintf(stderr, "[sem-short] the short waits on and off in windows of %.0f s (off first)\n", s_toggle);
++        }
++        int on = s_short != 0;
++        if (on && s_toggle > 0.0) {
++            struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++            const double now = ts.tv_sec + ts.tv_nsec / 1e9 - s_t0;
++            const long w = (long)(now / s_toggle);
++            on = (int)(w & 1);
++            long prev = __atomic_load_n(&s_window, __ATOMIC_RELAXED);
++            if (w != prev && __atomic_compare_exchange_n(&s_window, &prev, w, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++                fprintf(stderr, "[sem-short] the short waits %s at %.1f s (window %ld)\n", on ? "ON" : "off", now, w);
++        }
++        if (on && timeout_us && timeout_us <= 1000 && timeout_us > (uint64_t)s_short) timeout_us = (uint64_t)s_short;
 +    }
 +#endif
      /* Per-port hook: an engine job manager may spin on sys_semaphore_wait /
       * trywait waiting for SPU-job completions a lifted policy module never
       * writes, so a port can satisfy them here. Defined weakly below, so this is
-@@ -509,16 +663,29 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
+@@ -509,16 +687,29 @@ static int64_t sys_semaphore_wait_impl(ppu_context* ctx)
              ts.tv_sec++;
              ts.tv_nsec -= 1000000000L;
          }
@@ -11513,7 +11538,7 @@ diff --git a/runtime/syscalls/sys_semaphore.c b/runtime/syscalls/sys_semaphore.c
      }
  
      s->value--;
-@@ -649,6 +816,7 @@ int64_t sys_semaphore_post(ppu_context* ctx)
+@@ -649,6 +840,7 @@ int64_t sys_semaphore_post(ppu_context* ctx)
          return (int64_t)(int32_t)CELL_EBUSY;
      }
      s->value += count;

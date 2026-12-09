@@ -2102,6 +2102,22 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   code is in local store at the base that gives, and whether the entry is a claim key (a function
   start). `spu_interp_name_entry` in `runtime/spu/spu_channels.c`, the hook in `spu_interp.c`, in the
   patch. "in no lifted job program" would mean the converter never found that program.
+- Run81 (8 December 21:44, pack W, the entries named): the names change between report periods for one
+  address (the entry at 0x3020 was `AssetStream_zlib`, then `corerenderpostfx_job_colourcubegen`, then in no
+  lifted program): one place in local store holds many programs over a run, so counting by address mixes
+  them. Seen: `spusndplayer1+0x174` (all of its code in local store, not a function start the lifter made)
+  entered about 14,000 times a second; and variants of `module_16E6E00` that differ from the lift at +0x32.
+  - Why `module_16E6E00` fails: the lifter made a 4-byte function at its LS 0x1030 out of four zero bytes
+    in the file (`m113_spu_func_00001030`). The job kernel enters a program at +0x30 and the word there is
+    written at load time, so the whole-code comparison fails at that word and the program runs
+    interpreted. 12 of the 354 programs have such an all-zero lifted function (`module_16E6E00`, the two
+    zlib/lzma codecs, `AssetStream_zlib`, `job_edgepostmlaa`, five humanik solvers, two query tasks). All
+    are the game's jobs, none the sound's. Not fixed yet.
+- Built, NOT yet run (pack W3): the interpreter's entries keyed by address and the bytes there, ranked by the
+  instructions each one ran (`[spu-interp] ... top entries (steps, calls)`); and `PS3_FTRACE_MFC=1`, every
+  MFC command on the timeline as `PS3_FT_SPU_MFC` (kind 25: a = command | size << 8, b = LS address, the
+  span covering the runtime's handling and the idle bookkeeping), to split a small job's 70 us into the
+  kernel's own code and the runtime's handling of its transfers.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

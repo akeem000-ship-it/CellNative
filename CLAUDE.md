@@ -2933,7 +2933,12 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
 - The PGO counting build stopped at 545 of 1,136 steps (9 December 14:26): the run script's own four-hour limit, not a
   fault. Its PPU files take 15 to 35 minutes of CPU each with the counting instrumentation, and the PC slept from about
   10:04 to 12:11 (a helper now keeps it awake while a pipeline runs). Ninja keeps what was compiled; the restart carries on.
-  At 15:25 the restart had 58 of its remaining 560 steps done (about one a minute); the phone was not on USB. At 16:25 it had 312 of the 560 (the PPU files came faster than the first ones); the phone was still not on USB.
+  At 15:25 the restart had 58 of its remaining 560 steps done (about one a minute); the phone was not on USB. At 16:25 it had 312 of the 560 (the PPU files came faster than the first ones); the phone was still not on USB. At 17:07 it stopped: the NDK's clang (19.0.1) crashed with an access violation in the register coalescer (and once in
+  the greedy register allocator) on ten lifted files with `-fprofile-generate` (`ppu_recomp_019`, `020`, `025`, `036`,
+  `049`, `052`, `053`, `055`, `532` and `ppu_recomp_hot.cpp`), each in one huge function (`func_00AB4594`,
+  `func_0066A130`, ...). The same files compile without the counters. The converter's fallback put only `025` at -O0
+  (its file pattern does not match `_hot`), and the rest failed in that last pass. Being tried on the hot file: -O2
+  with `-mllvm -do-counter-promotion=false` (counters kept in memory, not promoted to registers across loops), and -O1.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that

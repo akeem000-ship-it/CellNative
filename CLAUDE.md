@@ -2363,6 +2363,28 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     lower by more than 5% there.
   - What would show it wrong: the four's wait unchanged at -10 (nice does not decide who gets the core here), or
     the wait falling with no change in the late events and the sound (the late wakes are something else).
+- The hand-out threads' priority in windows, run (9 December 04:23, run96, pack Z4 (the pack also carries Z3's
+  core toggle, off), unattended, N21 + `CELLNATIVE_PRIO_HANDOUT=-10`, `CELLNATIVE_PRIO_HANDOUT_TOGGLE=20`; a cool start
+  at skin 25.5 C; on the course from about 60 s, 182 course seconds, `complete after 240s`, no fault). The log says
+  all four threads were set each time (`4 threads at nice -10`, `setpriority` answered 0). Scored on the course,
+  the first 2 s of each window and the first `[runq]` line after a change left out (`score_window_toggle.py` in the
+  scratchpad):
+  - `[runq]`, ms a second ready with no core, -10 windows against -4 windows: job threads 150 against 163, the proxy
+    133 against 122, the Audio Job Thread 93 against 93. Predicted under half: WRONG, unchanged.
+  - Queue 0's events that reach the proxy 100 us or more late: 106 (45 ms) in the 150 s window (-10) against 119
+    (62 ms) in the 130 s window (-4). Predicted under 30: WRONG. Two thirds of them are 100 to 400 us late; the rest
+    reach 5 ms.
+  - Sound on the course: 70.2 blocks a second in -10 windows against 82.3 in -4 windows. Predicted 5 to 15% more:
+    WRONG, if anything the other way, within the spread between windows. The frame rate the same (29.4 against
+    29.5), so no cost there.
+  - So, by what was written before it: nice does not decide who gets the core here. With the core split the four
+    hand-out threads share cores 4-7 with the other PPU threads and the renderer, and the threads that ran there
+    added up to roughly 1.1 s of the 4 s a second those cores have, yet every one of them waits 50 to 160 ms a
+    second, our own input thread too (108 ms ready for 3 ms run). Waits that do not follow priority or load point
+    to the time a woken thread's core needs to start running it (a core coming out of idle) rather than to other
+    threads holding the core. Not shown: the timeline does not record cores.
+  - The 1 ms timeouts of the job threads in run93's stalls follow from the same delay: a proxy more than 1 ms late
+    lets the waiting job thread's own timer run out first.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

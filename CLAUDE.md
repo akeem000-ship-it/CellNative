@@ -1904,6 +1904,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     GPU about 14 ms a frame in them, as run70's plain windows, and its frame rate about 26 fps cool.
   - What would show half wrong: banding, blotches or flicker that comes and goes with the windows
     in the screenshots; a `fragment translation failed` line.
+- Run71 (the half registers, 8 December 19:41) was stopped by the owner about a minute in, before the
+  course: no result. Half registers are still built and untested (`PS3RECOMP_VK_PLAIN_REGS=half`).
+- Plain registers are the default (8 December evening, at the owner's word; pack R, sent to the phone,
+  NOT yet run as a default). `vk_plain_regs_on` in `libs/video/rsx_vulkan_backend.c`: on unless
+  `PS3RECOMP_VK_PLAIN_REGS=0`. Why: run70, the course's GPU time from 42 to 14 ms a frame, 19 to 26 fps.
+  The picture has not been looked at by anyone with it on; the rewrite renames registers only. The
+  settings file on the phone is N11b (75% scale, batch 1024, flip pace 30, no present thread), with no
+  replay, snapshot or self-exit lines. With the GPU at 14 ms the course is held by the CPU side: the
+  renderer's own thread (`rsx render`, 65 to 77% of a core in run70's plain windows, its busiest
+  functions the per-draw vertex conversion `rsx_vertex_remap_build` and `rsx_vertex_fetch_many`), the
+  game's render thread (about 40%) and the six SPU kernels (about 40% each).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

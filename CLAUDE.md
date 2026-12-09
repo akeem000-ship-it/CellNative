@@ -2336,6 +2336,33 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     0-5 window (20% in run85), the SPU kernels' `[runq]` wait down by half or more in 0-5 windows, sound on the
     course 10 to 25% more blocks a second in 0-5 windows than in the 0-3 windows beside them; the cost to watch,
     the course's frame rate (`[RSX FPS]`) more than 10% lower in 0-5 windows, or the render threads' `[runq]` up.
+- What ends the course's long stalls (run93's 120 s window on the course, at the desk; `ftrace_deadend.py`,
+  `ftrace_whoqueued.py`, `ftrace_postpath.py`, `ftrace_evq2proxy.py` in the scratchpad): stretches of 300 us or
+  more with no job start anywhere made 523 ms of the second (508 of them), 265 ms of it after a sound job. Of 187
+  that end with a job queued for an SPU, 68 end on a job thread woken by a post, 67 on a job thread's 1 ms wait
+  timing out (the job was there and nothing woke it; why is not known), 49 on another thread. Of the posted ones,
+  the step that is long is the proxy's: the SPU's event comes 15 to 35 us into the stretch, and the proxy ("ppu Job
+  Manager", tid 4) is still inside its receive 600 to 900 us later. Over the whole second, 94 of 1,569 events on
+  its queue reached it 100 us or more late (0.1 to 14 ms, spread, not a timer), 148 ms in all; the median is 8 us.
+  `[runq]` says the proxy waits 180 to 220 ms a second for a core, the most of any thread, with both job threads
+  next (125 to 240). The job thread's loop, read in the lifted code (`func_0082BAC4`): it takes a job from three
+  queues, and when all are empty it puts a waiter node (descriptor 0x01A358F8/0x01A358F0, `func_0082C028`) on
+  each, sets its sleeping flag (+0x21) and waits on its semaphore for [manager+0xECC] ms (1).
+- The hand-out threads' priority in windows (pack Z4 = pack Z3 + this, in `native/android_entry.cpp`, compiled
+  into the build tree, NOT yet run): `CELLNATIVE_PRIO_HANDOUT=<nice>` puts the four hand-out threads (`ppu Job
+  Manager`, the two `ppu Job Thread`, `ppu Audio Job Thread`) at that nice instead of the game threads' -4;
+  `CELLNATIVE_PRIO_HANDOUT_TOGGLE=<s>` alternates -4 and it in windows (-4 first) and logs `[cellnative] hand-out
+  priority at T s: N threads at nice X (window W)`. The renderer's own thread is already at -10.
+  - The run, written before it: unattended, N21's settings plus `CELLNATIVE_PRIO_HANDOUT=-10`,
+    `CELLNATIVE_PRIO_HANDOUT_TOGGLE=20`, the timeline at 130 s (a -4 window) and 150 s (a -10 window).
+  - Predicted if the proxy's late wakes are waits for a core: in -10 windows the four's `[runq]` wait under half
+    of the -4 windows beside them (the proxy under 100 ms a second); in the 150 s window under 30 events reach the
+    proxy 100 us or more late (run93: 94, 148 ms); sound on the course 5 to 15% more blocks a second in -10
+    windows than in the -4 windows beside them.
+  - The cost to watch: `LoopRender` and the game threads waiting more in -10 windows, and the course's frame rate
+    lower by more than 5% there.
+  - What would show it wrong: the four's wait unchanged at -10 (nice does not decide who gets the core here), or
+    the wait falling with no change in the late events and the sound (the late wakes are something else).
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

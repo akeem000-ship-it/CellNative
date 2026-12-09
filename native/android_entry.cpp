@@ -923,6 +923,23 @@ static void* cpu_report_thread(void* arg)
     const bool tog_on = tog > 0 && spu_cores_on && alt_s && parse_cores(alt_s, &spu_alt);
     int tog_window = 0;
     double tog_since = 0;
+    /* CELLNATIVE_PRIO_HANDOUT=<nice>: the four PPU threads that hand the SPU jobs out ("ppu Job Manager", the
+     * proxy, both "ppu Job Thread" and "ppu Audio Job Thread") at that nice instead of the game's -4: on the
+     * first course the proxy waited 180 to 220 ms a second for a core and woke 0.1 to 14 ms late after 6% of
+     * the SPUs' events (run93). With CELLNATIVE_PRIO_HANDOUT_TOGGLE=<s>: -4 and that nice in turn, windows of
+     * that many seconds (-4 first), set at this thread's 5 s ticks; the log marks each change. */
+    const char* const ho_s = getenv("CELLNATIVE_PRIO_HANDOUT");
+    const char* const ho_tog_s = getenv("CELLNATIVE_PRIO_HANDOUT_TOGGLE");
+    const bool ho_on = prio && ho_s && *ho_s;
+    const int ho_nice = ho_on ? atoi(ho_s) : -4;
+    const int ho_tog = ho_on && ho_tog_s ? atoi(ho_tog_s) : 0;
+    int ho_window = 0;
+    double ho_since = 0;
+    std::set<int> ho_set;                   /* the hand-out threads seen */
+    auto handout_name = [](const std::string& nm) {
+        return nm.compare(0, 8, "ppu Job ") == 0 || nm.compare(0, 13, "ppu Audio Job") == 0;
+    };
+    auto handout_nice = [&]() { return (ho_tog > 0 && !(ho_window & 1)) ? -4 : ho_nice; };
     const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
     std::map<int, unsigned long long> last;
     const char* const runq_s = getenv("CELLNATIVE_RUNQ");
@@ -937,6 +954,17 @@ static void* cpu_report_thread(void* arg)
         clock_gettime(CLOCK_MONOTONIC, &t1);
         const double secs = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
         t0 = t1;
+        if (ho_tog > 0) {
+            ho_since += secs;
+            const int w = (int)(ho_since / ho_tog);
+            if (w != ho_window) {
+                ho_window = w;
+                int set = 0;
+                for (int tid : ho_set) set += setpriority(PRIO_PROCESS, (id_t)tid, handout_nice()) == 0;
+                printf("[cellnative] hand-out priority at %.0f s: %d threads at nice %d (window %d)\n",
+                       (mono_ns() - ((long long)s_run_t0.tv_sec * 1000000000LL + s_run_t0.tv_nsec)) / 1e9, set, handout_nice(), w);
+            }
+        }
         if (tog_on) {
             tog_since += secs;
             const int w = (int)(tog_since / tog);
@@ -988,6 +1016,12 @@ static void* cpu_report_thread(void* arg)
                 const bool game = name.compare(0, 4, "ppu ") == 0 || name.compare(0, 3, "spu") == 0;
                 const bool own = name.compare(0, 3, "cn ") == 0;
                 if (game || own) setpriority(PRIO_PROCESS, (id_t)tid, game ? -4 : 10);
+            }
+            if (ho_on && handout_name(name) && ho_set.insert(tid).second) {
+                const int nv = handout_nice();
+                const bool ok = setpriority(PRIO_PROCESS, (id_t)tid, nv) == 0;
+                printf("[cellnative] %s (tid %d): hand-out thread at nice %d%s%s (CELLNATIVE_PRIO_HANDOUT)\n", name.c_str(), tid, nv,
+                       ok ? "" : " refused: ", ok ? "" : strerror(errno));
             }
             if ((spu_cores_on || spu_cap > 0) && name.compare(0, 3, "spu") == 0 && spu_set.insert(tid).second) {
                 const cpu_set_t* const cs = (tog_on && (tog_window & 1)) ? &spu_alt : &spu_cores;

@@ -2751,6 +2751,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     - Sound on the course: no prediction (more blocks need about twice the gain).
   - What would show it wrong: sound that is noise or silence, a crash, a job that hangs (a wrong byte in a shuffled
     pointer or mask).
+- `docs/dispatch-ceiling.md` (from main, 9 December), its first check, at the desk on run103: are the 43 silent course
+  seconds the game's own quiet or stalls? The game's own quiet. Each of the three silent stretches (90 to 100, 129 to
+  144, 179 to 182 s) begins with a fade over about two seconds (`[audio-peak]` 0.49, 0.35, 0.017, 0.0009, then 0.0000)
+  and ends with sound starting again; the music stream goes on reading through them (`audiobestream.big`, 9 to 17 reads
+  a 10 s); and in the 130 s timeline window, which lies inside one, the mixer chain finished 137 blocks a second (`spudac`
+  jobs, 2 decoder jobs a block), more than anywhere else on the course, all of them silent. A stall would cut off, not
+  fade. (The decoder's job count cannot tell the two apart: the muted run showed it runs whatever is heard.) So the sound
+  figures are read over sounding seconds: run103's course 76 blocks with sound a second at the mean, 72 at the median
+  (10% 51, 90% 104) of 188, a deficit of about 2.5 times. The `[audio-feed]` medians in these notes wrote no line for a
+  silent second, so they already left them out and are not low by a third. The quiet stretches are also why a 20 s
+  window's mean swings: `score_prio.py` and later scorings give the sounding-seconds figure beside the plain one.
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

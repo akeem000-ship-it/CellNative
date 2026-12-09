@@ -2661,6 +2661,18 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     about as `[audio-feed]` (60 to 80 a second); of the rest, never more than late (the game skips ahead when its lead
     is used up), late under a quarter; sound first seen 5 to 60 ms before its turn. If late is most of them, the
     game writes every block and only late, and a longer device-side lead would turn late blocks into heard ones.
+- The trace by looking, run (9 December 06:39, run103, pack Z10, unattended, N34B with sound, a cool start at skin 24.5
+  C; 240 s, no fault). Scored on the 182 course seconds:
+  - Late: 8 blocks in all (0.06 a second). Never: 112 a second. Read with sound: 76 a second, the sound first seen 31
+    to 40 ms before its turn at the median (about six blocks), 10% at 0 to 10 ms, 90% at 63 ms or more (the last
+    bucket). Predicted "never more than late, late under a quarter, first seen 5 to 60 ms before": held, and more
+    sharply than written: the game never writes a block after its turn. When its chain cannot make a block in time it
+    does not make it, and goes on from a block ahead. So a longer lead on the device side (the review's item 4, or a
+    buffer) would not turn a missing block into a heard one; only more blocks made would.
+  - 43 of the 182 course seconds were wholly silent (at 90 to 100, 129 to 144, 179 to 181 s, among others): no block
+    with sound at all. In earlier runs such seconds wrote no `[audio-feed]` line, so their medians left them out.
+    Whether they are the game's own quiet parts (between music tracks) or a stall is not known; run47 had the same.
+  - The device queue empty at 80 submits in 54 seconds (run101/run102: 95 and 128).
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

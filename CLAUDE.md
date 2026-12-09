@@ -2700,6 +2700,24 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     5% under the "off" ones, or the game's simulation slowing.
   - What would show it wrong: "on" within the spread of "off" (run96: nice did not move the hand-out threads' waits;
     the kernels may be the same), or `setpriority` refused.
+- The sound jobs first, run (9 December 07:02, run104, pack Z11, unattended, N35: N34B + `SPU_SOUND_NICE=-10`,
+  `SPU_SOUND_NICE_TOGGLE=20`; a cool start at skin 25.4 C; 240 s, no fault, no `setpriority` failure, about 131,000
+  changes of nice; a person touched the controls 18 times for a moment). Scored on the course (`score_prio.py`):
+  - Blocks with sound a second: 66.3 in "on" windows (71 s) against 70.0 in "off" ones (69 s; 75.5 counting only the
+    seconds with sound). Window by window 61, 72, 78, 56 on against 74, 68, 80, 59 off. Predicted 15 to 40% more:
+    WRONG, nothing. The frame rate the same (29.6 against 29.7).
+  - The timeline: the 130 s window ("off") 66 blocks a second, the 150 s one ("on") 58; the sound jobs as long in both
+    (`spuroute` 540 and 830 us a job, `spusend` 71 and 87).
+  - Why, measured in the same run (`job_oncpu.py` in the scratchpad: the profiled SPU thread's cycles inside each job
+    over the job's wall time): every kind of sound job ran at 1.85 to 2.5 billion cycles a second of its wall time,
+    the core's clock at the time (cores 0-5 held to 61%, about 2.2 GHz), and so did the game's own jobs. So a job's
+    wall time is its CPU time: the jobs are not waiting for a core, they are computing. The SPU threads' waits for a core
+    in `[runq]` fall in their naps and looks, not in jobs. My reading of run103 ("time-sliced") was wrong; the two
+    windows there differ by the clock and by the work in the jobs (`spuroute` carries the decoder's and the resampler's
+    calls, and its cost a job changes with the scene: 257 to 902 us).
+  - So the cost per job is back at the centre: a block is about 10 ms of sound-job CPU at 2.2 GHz, run about 1.4 at a
+    time, plus about half of each second with no sound job running. 188 blocks a second needs both to shrink, the
+    CPU a block by about half. `SPU_SOUND_NICE` stays a setting, off.
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

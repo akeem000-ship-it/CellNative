@@ -2751,6 +2751,38 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     - Sound on the course: no prediction (more blocks need about twice the gain).
   - What would show it wrong: sound that is noise or silence, a crash, a job that hangs (a wrong byte in a shuffled
     pointer or mask).
+- Pack Z12's run (9 December 07:38, run105; unattended, N34B, simpleperf on spu1, a cool start at skin 25.1 C; 240 s, no
+  fault, level 0 throughout, cores 0-5 held to 49 to 88%). Scored against what was written before it (`snd_helpers.sh`,
+  `job_cyc.py` in the scratchpad):
+  - `spu_shufb` 4.8% of the ten sound programs' cycles (11.3%; predicted under 7%): held.
+  - The fm/fma group (with the new `spu__rz_pz`) 10.5% (19.1%; predicted under 12%): held.
+  - CPU cycles a sound job, over both timeline windows: 115 thousand against 139 (17.5% less; predicted 10 to 15% a block):
+    held. By program `spuroute` 23% less, `spucompressor1` 22%, `spuhighshelfiir2` 19%, `spureverbir1` 14%; `spusend`
+    2%. The game's own jobs too (`job_skinpack` 15%, `ridgiprocity` 12%).
+  - No noise, silence, crash or hang.
+  - Sound on the course (no prediction): 55 blocks with sound a second at the mean of sounding seconds, median 53 (run104
+    71 and 69, run103 76 and 72), with the phone cooler and the clock higher than in either. Cheaper jobs, no more sound.
+  - Where the time went instead (`snd_gaps.py`, `idle_holes.py` in the scratchpad): the time a block with no job running
+    on any SPU rose to 5.8 to 8.6 ms (run104 3.3 to 4.0). Stretches of 5 ms or more with no job on any SPU: 55 and 41 in
+    the two 4 s windows, 548 and 385 ms (run103 and run104: 7 to 14, 56 to 187 ms). One of them lasted 28 ms: all six
+    kernels asleep with nothing queued, five mix events arriving, the Audio Job Thread's 1 ms wait timing out 28 times.
+  - What starts a block: the next block's first job (`spuresample`) comes 1.2 ms after the previous block's `spudac` at
+    the median (10% 0.7, 90% 3.9 ms) and at any point between two mix events. So blocks are made one after another, each
+    starting when the last is done, and the mix event does not start one. The thread that receives the mix events
+    (`EAAudioCore Dac`) returns from its receive 17 us after the event at the median and is back in it 7 us later: it does
+    next to nothing with it.
+  - Inside the long stretches (`hole_threads.py`): the two PPU job threads were inside a recorded wait only 4% of the time
+    (run97's whole second: 68 to 70%), the proxy 25%. So while every SPU is idle the job threads are running (or ready)
+    in code that makes no system call. What that code is, is the next run's question.
+- The job threads in the idle stretches, written before the run (pack Z13 = Z12 + the broadcast code; run106, N36 = N34B
+  + `SPU_HOT_NEWS_BROADCAST_TOGGLE=20`, simpleperf with call chains on every thread named `ppu Job` from 127 s for 28 s,
+  so the 130 s timeline window is a broadcast-off window and the 150 s one broadcast-on). The broadcast is scored as
+  written above; the profile is read with the timeline by `base_ns`, samples inside stretches of 2 ms or more with no job
+  on any SPU against the rest.
+  - Expected: in the stretches the job threads' samples are in lifted PPU code of the game's job manager that polls
+    memory (a job's done flag, a queue head) in a loop with no system call, or in PPU jobs the manager runs on the PPU
+    itself. Either way the sound chain's next step is held by a PPU thread that is busy, not by an SPU.
+  - If the samples are mostly in the runtime (reservations, the lock-line lock, `sched_yield`), the wait is the runtime's.
 - `docs/dispatch-ceiling.md` (from main, 9 December), its first check, at the desk on run103: are the 43 silent course
   seconds the game's own quiet or stalls? The game's own quiet. Each of the three silent stretches (90 to 100, 129 to
   144, 179 to 182 s) begins with a fade over about two seconds (`[audio-peak]` 0.49, 0.35, 0.017, 0.0009, then 0.0000)

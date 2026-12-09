@@ -2161,6 +2161,29 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     shorter `module_16E6E00` frees a kernel sooner for the next sound job. Not 188.
   - What would show it wrong: a crash, the game hanging, jobs not starting, or a lift that failed for a
     program (the convert's log says which were lifted again without the new entries).
+- Pack X's run (8 December 23:09, run84; unattended, run82's settings, the pack checked by its date; 270 s,
+  no fault; the convert lifted and compiled all 354 programs with the new entries, none left to the
+  interpreter, 57,886 entries registered against 51,508). Scored:
+  - Interpreted SPU instructions on the course 0.0 to 0.1 million a second (run82: 3.5 to 5.6 million).
+    Held, by far.
+  - `[spu-jobs]` 200,000 to 207,000 claims in 10 s on the course, 169 to 177 programs (run82: 119,000 to
+    154,000, 95 to 97): the modifier programs are claimed now. Calls that lose their host frames 2,000 to
+    5,000 in 10 s (10,000 to 14,000).
+  - The SPU threads 40% of a core each (42%). Within the spread.
+  - Sound: in the logos and menus 168 blocks a second on average (run82: 96), so nearly whole there. On the
+    course 83 blocks with the cores held to 70% or more (76), 67 over all of it (71; run84's cores were held
+    to 31 to 43% for a stretch, run82's never under 49%). The course's sound gained little, as predicted.
+  - The course's timeline (150 s, 80 blocks): 12,820 sound job starts in the second (the run78 window had
+    7,080), the six kernels asleep 44 to 50%; waits of 500 us or more between sound jobs 311, 392 ms. Read
+    one by one: in some all six kernels sleep for 1 to 1.5 ms with nothing queued until the PPU side queues
+    a job; in others a serial run of about 20 modifier jobs on one kernel, 40 to 60 us apart, comes before
+    the `spumixer`. Compiled now, the modifiers still take 40 to 60 us each against 5 to 8 us for small jobs
+    handed out together. Next: the DMA-command timeline on the course (run85) for what a kernel does
+    between two modifiers.
+- The profile's names of job-program functions now keep the program (`spu_func_00001150@m025`; the
+  number is the directory under `work\BLUS30849\spu_modules`, m025 = `spusend`). Before, 354 programs'
+  functions at one address were one name, and `spu_func_00001150` (11 to 15% of all samples) could be any
+  of 30 programs. `prof_short` in `native/android_entry.cpp`; in pack X2.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

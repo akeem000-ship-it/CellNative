@@ -1133,7 +1133,12 @@ static std::string prof_short(const char* sname)
         if (f != std::string::npos && f + 13 <= n.size()) return n.substr(f, 13);
     }
     const size_t k = n.find("_spu_func_");
-    if (k != std::string::npos) return n.substr(k + 1);          /* spu_<image hash>_spu_func_X -> spu_func_X */
+    /* A job program's function keeps its program: m025_spu_func_00001150 -> spu_func_00001150@m025
+     * (354 programs share the same addresses; without it the profile cannot say which one is busy).
+     * spu_<image hash>_spu_func_X -> spu_func_X. */
+    if (k == 4 && n[0] == 'm' && isdigit((unsigned char)n[1]) && isdigit((unsigned char)n[2]) && isdigit((unsigned char)n[3]))
+        return n.substr(k + 1) + "@" + n.substr(0, 4);
+    if (k != std::string::npos) return n.substr(k + 1);
     return n;
 }
 

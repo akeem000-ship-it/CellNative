@@ -2896,6 +2896,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - A third of the time between job starts (2,438 gaps, 522 us each on average) has no event to the proxy in it, so no
     PPU round trip: the next job is released some other way (kernel to kernel, or queued by a PPU thread on its own). Not
     yet split further.
+- `docs/hop-budget.md` (from main, 9 December) asked first for the third of the gaps with no proxy event, split at the
+  desk (run107's park window at 150 s, the job threads' profile aligned by `base_ns`):
+  - Of the 7.7 ms a block in gaps of 150 us or more between sound jobs, 2.5 ms (938 gaps, 627 us each) end with a job
+    thread woken by a post just before (the PPU round trip), and 5.2 ms (1,095 gaps, 1.13 ms each) end with no post
+    in the 100 us before: 4.0 ms a block of them before a `spumixer`, 1.1 before a `spusubmix`. So the gaps the round
+    trip explains are the smaller part; the hop budget's Route A (fewer round trips) reaches a third of the gaps.
+  - Every `spumixer` (2,838 of 2,843) is started by an idle kernel after fetching the job table, spread evenly over
+    the six SPUs, never by the kernel that ran the job before it. No kernel-to-kernel signature: a job ended on
+    another SPU in the 20 us before 27% of the no-post `spumixer` starts, against 22% of all game-job starts.
+  - What the job threads do in those gaps: running, about one of the two at a time (4 samples a ms), and nearly all of
+    it inside one PPU job of the game's (`func_0082BAC4` -> `func_0082B738` -> `func_0082C2D8` -> `func_00D4C6DC`,
+    vector math: `vmx_vmaddfp`, `func_00D413B0`, `func_00CB83B0`). Each job thread runs it 23% of the time, about
+    4,000 runs in 28 s, 0.9 ms at the median, 4.5 ms at 90%, 9.5 ms at 99%. In the posted gaps they are in the queue
+    code instead (`func_0082F77C`, `func_00830F04`).
+  - Whether the PPU job holds the mixer: partly. At a no-post `spumixer` start a job thread was inside such a run
+    60% of the time (37% at random moments), and 23% of those starts came within 400 us of a run's end (8% at
+    random). 62% came more than 1 ms after one. A job thread busy in a PPU job does not sleep, so a waiter node finds
+    no sleeper to post and the next sound job waits until the thread is back in its loop; that explains part of the
+    no-post gaps, not most. What holds the rest is not known: the timeline records that a job was queued, not which.
+  - The record a run would need: a job's queueing with the job's own address (the PPU's `func_0082E5A4`), so a sound
+    job's queued-to-started time is measured directly. Not built yet.
 - Profile-guided optimisation, written before it (9 December morning; never used for SSX): the converter's
   `--counting-build` compiles every file of the pack (the PPU code, the 354 job programs, the job kernel and the runtime)
   with `-fprofile-generate`; a play writes `profiles/BLUS30849.profraw` on the phone, and the next convert with the phone

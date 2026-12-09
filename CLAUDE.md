@@ -2933,6 +2933,18 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
 - The PGO counting build stopped at 545 of 1,136 steps (9 December 14:26): the run script's own four-hour limit, not a
   fault. Its PPU files take 15 to 35 minutes of CPU each with the counting instrumentation, and the PC slept from about
   10:04 to 12:11 (a helper now keeps it awake while a pipeline runs). Ninja keeps what was compiled; the restart carries on.
+  At 15:25 the restart had 58 of its remaining 560 steps done (about one a minute); the phone was not on USB.
+- The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
+  `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
+  42,619 and `vmx_vnmsubfp` at 22,172; each is a scalar loop over four lanes that clang does not inline in files that
+  size, and `vmx_vmaddfp` was 20% of the job threads' samples in the game's PPU job (`func_00D4C6DC`). The draft keeps
+  the scalar ones as `_ref` and gives `vmx_vaddfp`, `vmx_vsubfp`, `vmx_vmaddfp` and `vmx_vnmsubfp` four-lane NEON forms
+  on arm64 (`rev32` for the big-endian lanes, VSCR[NJ]'s flushes in integer arithmetic, `vfmaq_f32`, the NaN rules as
+  selects after the operation; `vnmsubfp` as -(x*z - y), whose exact zero is -0 where `vfms`'s y - x*z gives +0).
+  Its test (`test_ppu_vmx_neon.c`: 4 million rounds of edge and random words, exact-zero products, NJ off and on, the
+  default FPCR and FZ + round-toward-zero, a wrong `vfms` form that must differ) builds with the NDK; it waits for the
+  phone. It goes into `runtime/ppu/ppu_vmx.h` only after run109: every PPU file includes the header, so it is a full
+  rebuild that would make the PGO counts stale.
 - Which job was queued when (in the counting build and the PGO pack from 14:40; compiled into the build with them, NOT
   yet run): two timeline records in `include/ps3emu/ps3_ftrace.h` and `runtime/spu/spu_channels.c`, in the patch.
   `PS3_FT_SPU_QUEUE` (26) at every change of a job kernel's watched word that news sees (the job count, or a job list's

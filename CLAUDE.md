@@ -2862,6 +2862,23 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
       windows beside them: the stretches are 5 to 14% of the time and the chain stops in each;
     - what would show it wrong: the stretches unchanged in a park window (then the holder is held by something else,
       the lock-line lock's own holder), a hang, or the sound stopping (a lost wake-up costs at most 2 ms by the net).
+- The slot lock in windows, run (9 December 08:08, run107, pack Z14, unattended, N37, simpleperf on the `ppu Job` threads;
+  a cool start at skin 25.5 C; 240 s, no fault, level 0 throughout; about 400 to 500 parks in each 20 s park window
+  against 13,000 to 18,000 waits spun out in each spin window). The 130 s timeline window fell in a spin window, the 150 s
+  one in a park window. Scored against what was written before it:
+  - The job threads' samples in the slot lock's spin: in the stretches with no SPU job 89% (the proxy 98%) in the spin
+    window, none in the park window; over the whole 4 s, 9.0% and 10.5% against 0.1% and 0.3%. Predicted under 10% of
+    the stretches' samples: held.
+  - Stretches with no job on any SPU: 2 ms or more 30 (173 ms) in the spin window against 37 (99 ms) in the park window;
+    5 ms or more 9 (113 ms) against 0. Predicted down by half or more: held for the long ones, not for the count.
+  - `[cpu]`: the job threads' samples about the same (12,209 against 12,054 in the two windows): the spin was about a
+    tenth of their time. Predicted lower: by about that tenth.
+  - Sound on the course, sounding seconds: 83.6 blocks a second in park windows (80, 94, 81, 90, 73) against 79.2 in spin
+    windows (94, 81, 63, 95; two of them only 7 or 8 sounding seconds). Predicted 5 to 15% more: 5%, inside the spread
+    between windows, so not shown.
+  - So the park removes the PPU's spin and the longest idle stretches, and the sound does not move by a measurable amount,
+    like every other cost on the chain's path removed so far. The park stays on (the default; `PPU_RESV_PARK=0` spins):
+    it gives the same result for a tenth less of the job threads' CPU.
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

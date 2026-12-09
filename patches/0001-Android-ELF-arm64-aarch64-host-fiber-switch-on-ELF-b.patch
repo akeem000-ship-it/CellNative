@@ -943,10 +943,115 @@ index 5b3d235..4bd7351 100644
 +
  #endif /* PS3RECOMP_RSX_DRAW_ENGINE_H */
 diff --git a/libs/video/rsx_vertex_compact.c b/libs/video/rsx_vertex_compact.c
-index 0695bb9..a2a0110 100644
+index 0695bb9..0057623 100644
 --- a/libs/video/rsx_vertex_compact.c
 +++ b/libs/video/rsx_vertex_compact.c
-@@ -434,6 +434,86 @@ int rsx_vertex_remap_build(
+@@ -327,11 +327,12 @@ int rsx_vertex_fetch_one(
+     return 1;
+ }
+ 
+-/* The stable-range loop for one attribute and one vertex type: `decode`
+- * reads `src` into `v` (pre-set to 0,0,0,1) for components c < n. Elements
+- * outside the stable range take the one-vertex path. */
+-#define RSX_FETCH_LOOP(decode)                                                  \
+-    for (u32 i = 0; i < count; i++) {                                           \
++/* The stable-range loop for one attribute and one vertex type over the vertices
++ * i0..i1-1: `decode` reads `src` into `v` (pre-set to 0,0,0,1) for components
++ * c < NN, NN being the component count as a constant so the loop unrolls.
++ * Elements outside the stable range take the one-vertex path. */
++#define RSX_FETCH_LOOP(NN, decode)                                              \
++    for (u32 i = i0; i < i1; i++) {                                             \
+         float* v = (float*)(out + (size_t)i * stride + slot * 16u);             \
+         const u32 element = plain                                               \
+             ? ((refs[i].vertex_id + refs[i].base_index) & 0x000FFFFFu)          \
+@@ -343,9 +344,23 @@ int rsx_vertex_fetch_one(
+         }                                                                       \
+         const u8* src = base + (u64)(element - first) * fstride;                \
+         v[0] = v[1] = v[2] = 0.0f; v[3] = 1.0f;                                 \
+-        for (u32 c = 0; c < n; c++) { decode; }                                 \
++        for (u32 c = 0; c < (NN); c++) { decode; }                              \
++    }
++#define RSX_FETCH_LOOP_N(decode)                                                \
++    switch (n) {                                                                \
++    case 1: RSX_FETCH_LOOP(1u, decode) break;                                   \
++    case 2: RSX_FETCH_LOOP(2u, decode) break;                                   \
++    case 3: RSX_FETCH_LOOP(3u, decode) break;                                   \
++    default: RSX_FETCH_LOOP(4u, decode) break;                                  \
+     }
+ 
++/* Vertices are converted in blocks of RSX_FETCH_BLOCK, every attribute of a
++ * block before the next block. Attribute by attribute over the whole draw read
++ * the game's (usually interleaved) vertex buffer once per attribute and wrote
++ * the whole output once per attribute, both far larger than the cache on a big
++ * draw; a block's source and output stay in it. Each output float is computed
++ * exactly as before, and the result is 0 exactly when some element fails. */
++#define RSX_FETCH_BLOCK 128u
+ int rsx_vertex_fetch_many(
+     const rsx_vertex_fetch_plan* plan, const rsx_vertex_ref* refs, u32 count,
+     u8* out)
+@@ -353,6 +368,8 @@ int rsx_vertex_fetch_many(
+     if (!plan || (!refs && count) || (!out && plan->layout.stride && count))
+         return 0;
+     const u32 stride = plan->layout.stride;
++    for (u32 i0 = 0; i0 < count; i0 += RSX_FETCH_BLOCK) {
++    const u32 i1 = count - i0 > RSX_FETCH_BLOCK ? i0 + RSX_FETCH_BLOCK : count;
+     for (u32 slot = 0; slot < plan->layout.count; slot++) {
+         const u32 attr = plan->layout.attrs[slot];
+         const rsx_vertex_fetch_attr* fetch = &plan->attr[attr];
+@@ -360,7 +377,7 @@ int rsx_vertex_fetch_many(
+         const u32 type = fetch->desc.type;
+         if (!type || !fetch->desc.size || !base ||
+             type < RSX_VTX_TYPE_SNORM16 || type > RSX_VTX_TYPE_UINT8) {
+-            for (u32 i = 0; i < count; i++)
++            for (u32 i = i0; i < i1; i++)
+                 if (!rsx_vertex_fetch_attr_value(plan, attr, &refs[i],
+                         (float*)(out + (size_t)i * stride + slot * 16u)))
+                     return 0;
+@@ -374,33 +391,36 @@ int rsx_vertex_fetch_many(
+         const u32 n = fetch->desc.size < 4 ? fetch->desc.size : 4;
+         switch (type) {
+         case RSX_VTX_TYPE_FLOAT:
+-            RSX_FETCH_LOOP(v[c] = rsx_compact_be_f32(src + c * 4))
++            RSX_FETCH_LOOP_N(v[c] = rsx_compact_be_f32(src + c * 4))
+             break;
+         case RSX_VTX_TYPE_HALF:
+-            RSX_FETCH_LOOP(v[c] = rsx_compact_be_f16(src + c * 2))
++            RSX_FETCH_LOOP_N(v[c] = rsx_compact_be_f16(src + c * 2))
+             break;
+         case RSX_VTX_TYPE_UNORM8:
+-            RSX_FETCH_LOOP(v[c] = src[c] / 255.0f)
++            RSX_FETCH_LOOP_N(v[c] = src[c] / 255.0f)
+             break;
+         case RSX_VTX_TYPE_UINT8:
+-            RSX_FETCH_LOOP(v[c] = (float)src[c])
++            RSX_FETCH_LOOP_N(v[c] = (float)src[c])
+             break;
+         case RSX_VTX_TYPE_SNORM16:
+-            RSX_FETCH_LOOP(v[c] = (s16)((src[c * 2] << 8) | src[c * 2 + 1]) / 32767.0f)
++            RSX_FETCH_LOOP_N(v[c] = (s16)((src[c * 2] << 8) | src[c * 2 + 1]) / 32767.0f)
+             break;
+         case RSX_VTX_TYPE_SINT16:
+-            RSX_FETCH_LOOP(v[c] = (float)(s16)((src[c * 2] << 8) | src[c * 2 + 1]))
++            RSX_FETCH_LOOP_N(v[c] = (float)(s16)((src[c * 2] << 8) | src[c * 2 + 1]))
+             break;
+         default:   /* RSX_VTX_TYPE_CMP32: one packed word, whatever the size */
+-            for (u32 i = 0; i < count; i++)
++            for (u32 i = i0; i < i1; i++)
+                 if (!rsx_vertex_fetch_attr_value(plan, attr, &refs[i],
+                         (float*)(out + (size_t)i * stride + slot * 16u)))
+                     return 0;
+             break;
+         }
+     }
++    }
+     return 1;
+ }
++#undef RSX_FETCH_BLOCK
++#undef RSX_FETCH_LOOP_N
+ #undef RSX_FETCH_LOOP
+ 
+ static u64 rsx_vertex_remap_hash(u64 value)
+@@ -434,6 +454,86 @@ int rsx_vertex_remap_build(
  
      if (count > UINT_MAX / 2u)
          return 0;
@@ -1033,7 +1138,7 @@ index 0695bb9..a2a0110 100644
      u32 slot_capacity = 16u;
      const u32 required_slots = count * 2u;
      while (slot_capacity < required_slots) {
-@@ -501,6 +581,8 @@ void rsx_vertex_remap_destroy(rsx_vertex_remap* remap)
+@@ -501,6 +601,8 @@ void rsx_vertex_remap_destroy(rsx_vertex_remap* remap)
          return;
      free(remap->occurrence_to_unique);
      free(remap->slots);

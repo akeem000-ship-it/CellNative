@@ -1988,6 +1988,25 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     of the thread (12.8%); `rsx_vertex_fetch_many` about as before or a few points up (the extra
     vertices); `rsx render` on the course a few points of a core lower. The course's frame rate cannot
     be compared from one replay run to another.
+- Pack T's profile run (8 December 21:00, run76; unattended, the same settings, the profile from 92 s once
+  `[RSX gpu]` read 10 ms or more, so on the course; 52,917 samples, no fault). Scored:
+  - `rsx_vertex_remap_build` 5.0% of the thread (12.8% in run75; predicted under 3%): fell by 60%, short
+    of the prediction. `rsx_vertex_fetch_many` 20.6% (16.2%; predicted about as before or a few points
+    up): up 4.4 points, more than "a few", partly the extra vertices of the range and partly each other
+    item's share rising as the remap's fell.
+  - `rsx render` on the course 61% of a core against 64% (14 and 28 `[cpu]` lines with `[RSX gpu]` at 10
+    ms or more), `LoopRender` 58 against 64%: lower, as predicted, within one run's spread.
+  - The log says a person took over the controls 11 times (60 to 62 s, 83 to 87 s, 154 s), each for a
+    moment: somebody touched the screen. The replay went on after each.
+- The vertex conversion block by block (pack U = pack T + this, NOT yet run): `rsx_vertex_fetch_many`
+  converted one attribute over the whole draw, then the next, so a big draw read the game's interleaved
+  vertex buffer once per attribute and wrote the whole output once per attribute. It now converts 128
+  vertices at a time, every attribute of them, and the component count is a constant in each loop (1 to
+  4) so the compiler unrolls it. Each float is computed as before. Checked on the phone, outside the
+  game: 4,000 random draws (1 to 8 attributes of every type, elements out of range, attribute 0 missing)
+  give the same bytes and the same result old and new; a copy with one deliberate error differs in
+  1,700. A draw of 9,000 vertices with five interleaved attributes: 128 -> 115 us. A small gain; the
+  next run's profile says whether it is more in the game.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

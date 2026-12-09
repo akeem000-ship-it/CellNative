@@ -2066,6 +2066,28 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     (already 188). Cost: the three job threads wake up to 10,000 times a second each; `[cpu]` higher
     for them in "on" windows by 5 to 15% of a core each.
   - What would show it wrong: "on" windows within the spread of "off" ones on the course.
+- The short waits in windows, run (8 December 21:23, run79, pack V2; unattended, the one-run settings file
+  taken and renamed as built, the replay, 270 s, no fault). Scored:
+  - On the course: 61.3 sound blocks a second in "on" windows (84 s) against 58.8 in "off" ones (82 s),
+    lowest tenth 39 and 40. About 4%, inside the spread between neighbouring windows. The prediction (10
+    to 25% more) is WRONG: the Audio Job Thread's 1 ms timer is not what holds the course's sound. Its
+    timeouts came before many long waits, but the waits do not shorten when it looks ten times as often.
+  - Elsewhere (logos, menus, loads): 180 against 137 a second, but the "on" and "off" windows fell on
+    different scenes (two loads in "off" ones), so this is not a clean comparison. CPU of the job threads
+    and kernels about the same in both.
+- What the course's long waits are (run79's 150 s window, `ftrace_waitdump.py` in the scratchpad): before a
+  `spumixer`, a serial run of about 40 small "modifier" jobs on one kernel (`MultiplyFloatModifier_exec.ddf`,
+  `TransformVector3Modifier_exec.ddf`, `firstorderlowpassfiltermodifier_exec`,
+  `linearspringfiltermodifier_exec`, ...), 40 to 100 us apart, released kernel to kernel with no PPU thread
+  in between; then Job Thread 0 hands out the `spumixer`. One wait of 2.9 ms was this chain. These are the
+  audio engine's parameter graph (my `spu*` filter left them out of the sound jobs), and a modifier's own
+  code does next to nothing: in the SPU thread's profile (run78) the modifier programs' own time is under
+  0.1%, the runtime's SPU functions 26%, libc 10%, the kernel's lifted code 7%. So the chain's pace is the
+  cost the runtime adds a job.
+  - The log has 84 `[spu-module] ... Modifier_exec.ddf ... left to the interpreter` lines: a compiled
+    candidate that shares a modifier's entry (+0x30) but not its code. Whether the program really in local
+    store then runs interpreted is what run80 (`SPU_INTERP_STATS=10`, on the course) shows. Interpreted
+    jobs write no job record to the timeline, so a timeline undercounts such a chain.
 - The scale for the flat pixel program A/B, settled: both runs at 75% (`PS3RECOMP_RSX_SCALE=75`) with
   run61's other settings (N11: batch 1024, flip pace 30, present thread off). The control is run A,
   not run46. The question is a ratio inside the pair (do the heavy passes keep 70% of their time with a

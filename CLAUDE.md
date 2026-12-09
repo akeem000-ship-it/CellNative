@@ -2930,6 +2930,27 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     sound on the course (sounding seconds) 5 to 15% over run107's 80 to 84, which one run's spread may hide.
   - What would show it wrong or harmful: cycles a job unchanged (the counts did not reach the code, or the layout does
     not matter here); a crash or a hang; a pack that will not install (size).
+- The PGO counting build stopped at 545 of 1,136 steps (9 December 14:26): the run script's own four-hour limit, not a
+  fault. Its PPU files take 15 to 35 minutes of CPU each with the counting instrumentation, and the PC slept from about
+  10:04 to 12:11 (a helper now keeps it awake while a pipeline runs). Ninja keeps what was compiled; the restart carries on.
+- Which job was queued when (in the counting build and the PGO pack from 14:40; compiled into the build with them, NOT
+  yet run): two timeline records in `include/ps3emu/ps3_ftrace.h` and `runtime/spu/spu_channels.c`, in the patch.
+  `PS3_FT_SPU_QUEUE` (26) at every change of a job kernel's watched word that news sees (the job count, or a job list's
+  head; for a list the value is the queued job's EA, since the game pushes at the head). `PS3_FT_SPU_GETEA` (27, only with
+  `PS3_FTRACE_MFC=1`), the EA of every GET and GETLLAR of 256 bytes or less, so the job a queue record named is matched
+  to the GET that fetches it and to the job start after it (`ftrace_queue2start.py` in the scratchpad). Only nine runtime
+  files include the header, so it rides on the PGO build without a build of its own.
+  - Its run, written before it (run110, on the PGO pack right after run109): N39 = N34B with `PS3_FTRACE_MFC=1` and 2 s
+    timeline windows at 130 and 150 s. The question is the 5.2 ms a block of gaps between sound jobs that end with no
+    job-thread post (above).
+  - Expected: queue records at every list push, and most list jobs matched to a fetch and a start. For a job queued while
+    a kernel is looking, queued to started 30 to 60 us (the 35 us a looking SPU takes, run85).
+  - For the sound jobs that end a no-post gap, my expectation: queued to started under 100 us at the median, so the job
+    is queued late, by a PPU thread that was busy (the job threads' PPU job, `func_00D4C6DC`), not queued in time and left.
+    If instead most are queued 300 us or more before they start, the kernels are not taking a job that is there, and the
+    claim (a dependency the kernel checks, or the job's SPU mask) is next.
+  - If few sound jobs are matched at all, the sound's jobs go through the table (the count), not the lists; then the
+    count's rises give the queueing time but not which job, and the record needs the table entry too.
 - `docs/overnight-review-9dec.md` (from main, 9 December morning), checked at the desk:
   - Its first step, "sound blocks a second against the frame rate, window by window, from logs already taken", done
     (`snd_vs_fps.py` in the scratchpad: each `[audio-feed]` second paired with the `[RSX FPS]` guest flips and the

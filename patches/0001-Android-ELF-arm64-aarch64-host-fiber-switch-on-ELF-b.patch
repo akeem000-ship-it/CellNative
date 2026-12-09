@@ -5340,7 +5340,7 @@ index 341b710..dc1249b 100644
  }
  
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285..8b56e38 100644
+index 623f285..fcf1dc6 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -38,9 +38,34 @@
@@ -5432,7 +5432,7 @@ index 623f285..8b56e38 100644
                const uint8_t* m = vm_base + ea;
                fprintf(stderr, "[spu-spin] img=%d pc=0x%05X lr=0x%05X GETLLAR ea=0x%08X x4M; line:"
                                " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n",
-@@ -984,6 +1005,1301 @@ static int channel_is_mfc(uint32_t ch)
+@@ -984,6 +1005,1304 @@ static int channel_is_mfc(uint32_t ch)
      }
  }
  
@@ -6100,6 +6100,9 @@ index 623f285..8b56e38 100644
 +            if (v == grp->last[k]) continue;
 +            const uint32_t old = grp->last[k];
 +            grp->last[k] = v;
++#ifndef _WIN32
++            if (PS3_FT_ON()) { const uint64_t ft = ps3_ft_now(); ps3_ft_span(PS3_FT_SPU_QUEUE, g, k, v, ft, ft); }
++#endif
 +            if (k == 0) {
 +                /* Signed: two SPUs that claim at once can take the count below 0 for a moment
 +                 * (the PPU puts the entry in the table before it raises the count). */
@@ -6734,7 +6737,7 @@ index 623f285..8b56e38 100644
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
-@@ -1016,11 +2332,31 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1016,11 +2335,36 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      }
  
      if (channel_is_mfc(channel)) {
@@ -6745,7 +6748,12 @@ index 623f285..8b56e38 100644
 +        static int s_ft_mfc = -1;
 +        if (s_ft_mfc < 0) { const char* e = getenv("PS3_FTRACE_MFC"); s_ft_mfc = (e && e[0] == '1') ? 1 : 0; }
 +        const uint64_t ft0 = (channel == MFC_Cmd && s_ft_mfc && PS3_FT_ON()) ? ps3_ft_now() : 0;
-+        const uint32_t ft_lsa = ctx->mfc_lsa, ft_size = ctx->mfc_size;
++        const uint32_t ft_lsa = ctx->mfc_lsa, ft_size = ctx->mfc_size, ft_ea = ctx->mfc_eal;
++        if (ft0) {
++            const uint32_t c = v & 0xFFu;
++            if ((c == 0x40u || c == 0x41u || c == 0x42u || c == 0xD0u) && (c == 0xD0u || ft_size <= 256u))
++                ps3_ft_span(PS3_FT_SPU_GETEA, (uint32_t)spu_hot_side_of(ctx)->id, c | (ft_size << 8), ft_ea, ft0, ft0);
++        }
 +#endif
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
           * not the plain GET/PUT the DMA engine would do. */
@@ -6767,7 +6775,7 @@ index 623f285..8b56e38 100644
          /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
           * DMA completes synchronously, so the instant the program arms tag
           * notification (MFC_WrTagUpdate with a non-zero mode = any/all), the
-@@ -1072,6 +2408,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1072,6 +2416,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
          { static int s_t = -1; if (s_t < 0) s_t = getenv("SPU_MBOXTRACE") ? 1 : 0;
            if (s_t) fprintf(stderr, "[spu-mbox] INTR grp=0x%X spu=0x%X val=0x%08X\n",
                             ctx->spu_group_id, ctx->spu_id, v); }
@@ -6775,7 +6783,7 @@ index 623f285..8b56e38 100644
          if (g_spu_user_event_hook && g_spu_user_event_hook(ctx, v)) break;
          spu_channel_write(&ctx->ch_out_intr_mbox, v);
          if (g_spu_out_mbox_hook) g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, v);
-@@ -1608,6 +2945,61 @@ static inline uint32_t spu_fn_hash(uint32_t addr)
+@@ -1608,6 +2953,61 @@ static inline uint32_t spu_fn_hash(uint32_t addr)
      return ((addr >> 2) * 2654435761u) & (SPU_FN_HASH_SIZE - 1);
  }
  
@@ -6837,7 +6845,7 @@ index 623f285..8b56e38 100644
  /* Image currently being registered. SPURS images (kernel/policy/job) overlap in
   * LS, so each registers under a distinct id via spu_begin_image() before calling
   * its (prefixed) spu_recomp_register(). Single-image callers leave it 0. */
-@@ -1645,6 +3037,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
+@@ -1645,6 +3045,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
      else
          s_hash_next[s_hash_tail[h] - 1] = i + 1;
      s_hash_tail[h] = i + 1;
@@ -6845,7 +6853,7 @@ index 623f285..8b56e38 100644
      /* Published after the entry is linked: the dispatch cache keys its entries
       * by this count, so a lookup that sees the new count also finds the entry. */
      __atomic_store_n(&s_registry_count, i + 1, __ATOMIC_RELEASE);
-@@ -1689,7 +3082,68 @@ static void spu_report_cross_image(uint32_t addr, int want, int got)
+@@ -1689,7 +3090,68 @@ static void spu_report_cross_image(uint32_t addr, int want, int got)
              "issue #59.\n", addr, want, got);
  }
  
@@ -6914,7 +6922,7 @@ index 623f285..8b56e38 100644
  {
      /* Match the context's active image; image_id 0 (context or entry) matches
       * any, for back-compat with single-image contexts. */
-@@ -1698,7 +3152,7 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
+@@ -1698,7 +3160,7 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
          if (e->addr == addr &&
              (image_id == 0 || e->image_id == 0 || e->image_id == image_id)) {
              /* One compare on the return path; the report itself is rare. */
@@ -6923,7 +6931,7 @@ index 623f285..8b56e38 100644
                  spu_report_cross_image(addr, image_id, e->image_id);
              return e->fn;
          }
-@@ -1757,17 +3211,25 @@ int spu_have_function(uint32_t addr)
+@@ -1757,17 +3219,25 @@ int spu_have_function(uint32_t addr)
   * through would execute stale code registered under another image. Task and
   * unbounded overlay misses retain their existing primary-image fallback. */
  static int spu_overlay_resident_verified(spu_context* ctx, unsigned slot);
@@ -6950,7 +6958,7 @@ index 623f285..8b56e38 100644
              /* A region registered with its code bytes owns its span even when
               * unverified: other images' functions there would be stale. */
              if (ctx->resident_code[slot].verify_state &&
-@@ -1808,20 +3270,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+@@ -1808,20 +3278,13 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
   *    same address starts with id 0 and takes a fresh one.
   * A verified slot is not re-compared, as without the cache (verify once per
   * load); a store by SPU code into a verified span is not tracked, the same as
@@ -6977,7 +6985,7 @@ index 623f285..8b56e38 100644
  static uint32_t s_dcache_next_id;
  static unsigned long long s_dcache_hits, s_dcache_misses, s_dcache_shadow_bad;
  static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
-@@ -1835,6 +3290,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
+@@ -1835,6 +3298,17 @@ static int spu_dcache_mode(void)   /* 0 off, 1 on, 2 shadow */
      }
      return m;
  }
@@ -6995,7 +7003,7 @@ index 623f285..8b56e38 100644
  static void spu_dcache_residency_changed(spu_context* ctx) { ctx->dcache_residency++; }
  static void spu_dcache_shadow_stats(void)
  {
-@@ -1846,10 +3312,576 @@ static void spu_dcache_shadow_stats(void)
+@@ -1846,10 +3320,576 @@ static void spu_dcache_shadow_stats(void)
                  __atomic_load_n(&s_dcache_misses, __ATOMIC_RELAXED),
                  __atomic_load_n(&s_dcache_shadow_bad, __ATOMIC_RELAXED));
  }
@@ -7573,7 +7581,7 @@ index 623f285..8b56e38 100644
      spu_context* c = (spu_context*)ctx;
      uint32_t id = c->dcache_id;
      if (!id) {
-@@ -1859,10 +3891,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1859,10 +3899,28 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
      /* Read before the resolver walks the registry: an entry is never keyed by
       * a count newer than the registry it saw. */
      const uint32_t rgen = __atomic_load_n(&s_registry_count, __ATOMIC_ACQUIRE);
@@ -7605,7 +7613,7 @@ index 623f285..8b56e38 100644
          if (e->reloc) c->reloc_delta = e->reloc_delta;
          if (mode == 2) {
              __atomic_fetch_add(&s_dcache_hits, 1, __ATOMIC_RELAXED);
-@@ -1883,9 +3933,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1883,9 +3941,32 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
          __atomic_fetch_add(&s_dcache_misses, 1, __ATOMIC_RELAXED);
          spu_dcache_shadow_stats();
      }
@@ -7640,7 +7648,7 @@ index 623f285..8b56e38 100644
          /* The resolver may have verified a pending slot; the entry records the
           * residency it resolved against, read after it. */
          e->fn = fn; e->id = id; e->lsa = lsa; e->rgen = rgen;
-@@ -2216,7 +4289,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2216,7 +4297,13 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  {
      uint32_t lsa = (uint32_t)(ls - ctx->ls);
      spu_ovl_dump(ctx, ea, lsa, ls, size);
@@ -7655,7 +7663,7 @@ index 623f285..8b56e38 100644
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
-@@ -2246,7 +4325,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2246,7 +4333,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                  if (lsa + o->span > SPU_LS_SIZE) return;
                  /* Verified code was lifted for one load address. */
                  if (o->code && lsa != o->load_lsa) continue;
@@ -7664,7 +7672,7 @@ index 623f285..8b56e38 100644
                      /* A relocatable image takes over its own previous placement's slot: each load
                       * lands somewhere new, and stale copies would fill the slots. */
                      if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
-@@ -2538,7 +4617,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2538,7 +4625,7 @@ static int spu_smc_microstep(spu_context* ctx)
              uint32_t tgt = (op11 == 0x1AA) ? ctx->srr0
                                             : ctx->gpr[ra]._u32[0];
              if (op11 == 0x1A9 || op11 == 0x1AB)
@@ -7673,7 +7681,7 @@ index 623f285..8b56e38 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2566,7 +4645,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2566,7 +4653,7 @@ static int spu_smc_microstep(spu_context* ctx)
                           ? ((uint32_t)i16 << 2)
                           : (pc + ((uint32_t)i16 << 2));
              if (op9 == 0x066 || op9 == 0x062)
@@ -7682,7 +7690,7 @@ index 623f285..8b56e38 100644
              ctx->pc = tgt & SPU_LS_MASK & ~3u;
              g_spu_trampoline_fn = spu_indirect_branch;
              return 1;
-@@ -2698,8 +4777,11 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2698,8 +4785,11 @@ void spu_indirect_branch(spu_context* ctx)
       * of a computed pointer (e.g. a packed handle like 0x7a028803) are ignored.
       * Without this, any indirect branch through such a value fails the lookup
       * and falls into branch-to-0. All lifted funcs live below SPU_LS_SIZE, so
@@ -7696,7 +7704,7 @@ index 623f285..8b56e38 100644
      /* Interrupt-return register restore (see spu_drain.c spu_irq_regs_save):
       * the WWS handler's save/restore shim lives at unlifted top-of-LS, so we
       * enforce the preserve-all-registers hardware contract here -- the first
-@@ -2926,7 +5008,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2926,7 +5016,7 @@ void spu_indirect_branch(spu_context* ctx)
          static uint32_t seen[16]; static int n_seen = 0;
          int known = 0;
          for (int i = 0; i < n_seen; i++) if (seen[i] == ctx->pc) { known = 1; break; }
@@ -7705,7 +7713,7 @@ index 623f285..8b56e38 100644
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
                      "(lr=0x%05X) -- ending the job\n",
-@@ -2963,13 +5045,27 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2963,13 +5053,27 @@ void spu_indirect_branch(spu_context* ctx)
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
            static int s_iu = -1;
@@ -7735,7 +7743,7 @@ index 623f285..8b56e38 100644
                return;
            } }
          spu_halt(ctx);
-@@ -3279,6 +5375,38 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3279,6 +5383,38 @@ void spu_indirect_branch(spu_context* ctx)
        if ((s_img < 0 || ctx->image_id == s_img) && misspc >= s_pcmin && PS3_LOG_FIRST(_n, 2)) {
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);
@@ -12496,7 +12504,7 @@ diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
      sys_timer_info* t = &g_sys_timers[slot];
      memset(t, 0, sizeof(*t));
 diff --git a/include/ps3emu/ps3_ftrace.h b/include/ps3emu/ps3_ftrace.h
-index b975293..06ce8a3 100644
+index b975293..d4d9e4d 100644
 --- a/include/ps3emu/ps3_ftrace.h
 +++ b/include/ps3emu/ps3_ftrace.h
 @@ -22,6 +22,9 @@
@@ -12509,7 +12517,7 @@ index b975293..06ce8a3 100644
   */
  #ifndef PS3EMU_PS3_FTRACE_H
  #define PS3EMU_PS3_FTRACE_H
-@@ -58,6 +61,28 @@ enum ps3_ft_kind {
+@@ -58,6 +61,34 @@ enum ps3_ft_kind {
                                * complete; who = render passes, a = depth resolves | colour copies << 16,
                                * b = 1 present / 0 flush */
      PS3_FT_HLE         = 15, /* who = PPU tid, a = NID, b = guest lr: an HLE import call */
@@ -12535,10 +12543,16 @@ index b975293..06ce8a3 100644
 +    PS3_FT_SPU_MFC     = 25, /* who = SPU thread: one MFC command as the runtime handled it, the
 +                              * idle bookkeeping after it included (with PS3_FTRACE_MFC=1 only);
 +                              * a = command (low 8 bits) | size << 8, b = LS address */
++    PS3_FT_SPU_QUEUE   = 26, /* instant: a watched job-kernel word changed (SPU_IDLE_HOT_NEWS):
++                              * who = news group, a = 0 the job count, 1 or 2 a job list's head,
++                              * b = the value written (for a list: the queued job's EA) */
++    PS3_FT_SPU_GETEA   = 27, /* instant (PS3_FTRACE_MFC=1 only): who = SPU thread, a GET or
++                              * GETLLAR of 256 bytes or less; a = command | size << 8, b = EA. The
++                              * job a QUEUE record named is fetched by the GET of its EA. */
  };
  
  /* selectany (a COMDAT "any": one definition kept, every object sees the same
-@@ -80,6 +105,7 @@ typedef struct {
+@@ -80,6 +111,7 @@ typedef struct {
      int dumped;
      uint32_t n, cap, dropped;
      uint64_t base, start, end, min, merge;
@@ -12546,7 +12560,7 @@ index b975293..06ce8a3 100644
      ps3_ft_rec* buf;
      char path[1024];
      struct { uint64_t t0, t1; uint32_t lr, n; } us[PS3_FT_TIDS];   /* usleep run being merged */
-@@ -118,8 +144,11 @@ static inline void ps3_ft_dump(void)
+@@ -118,8 +150,11 @@ static inline void ps3_ft_dump(void)
      if (n > s->cap) n = s->cap;
      FILE* f = fopen(s->path, "w");
      if (!f) { fprintf(stderr, "[ftrace] cannot write %s\n", s->path); return; }
@@ -12560,7 +12574,7 @@ index b975293..06ce8a3 100644
      for (uint32_t t = 0; t < PS3_FT_TIDS; t++)
          if (s->names[t][0]) fprintf(f, "T %u %s\n", t, s->names[t]);
      for (uint32_t i = 0; i < n; i++) {
-@@ -130,6 +159,19 @@ static inline void ps3_ft_dump(void)
+@@ -130,6 +165,19 @@ static inline void ps3_ft_dump(void)
      }
      fclose(f);
      fprintf(stderr, "[ftrace] wrote %u spans (%u dropped) to %s\n", n, s->dropped, s->path);
@@ -12580,7 +12594,7 @@ index b975293..06ce8a3 100644
  }
  
  static inline void ps3_ft_dump_atexit(void) { ps3_ft_dump(); }
-@@ -157,6 +199,8 @@ static inline int ps3_ft_init(void)
+@@ -157,6 +205,8 @@ static inline int ps3_ft_init(void)
              s->merge = (g ? strtoull(g, 0, 10) : 300ull) * 1000ull;
              const char* c = getenv("PS3_FTRACE_CAP");
              s->cap = c ? (uint32_t)strtoul(c, 0, 10) : 4u << 20;

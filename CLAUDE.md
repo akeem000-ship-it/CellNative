@@ -2937,8 +2937,17 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   the greedy register allocator) on ten lifted files with `-fprofile-generate` (`ppu_recomp_019`, `020`, `025`, `036`,
   `049`, `052`, `053`, `055`, `532` and `ppu_recomp_hot.cpp`), each in one huge function (`func_00AB4594`,
   `func_0066A130`, ...). The same files compile without the counters. The converter's fallback put only `025` at -O0
-  (its file pattern does not match `_hot`), and the rest failed in that last pass. Being tried on the hot file: -O2
-  with `-mllvm -do-counter-promotion=false` (counters kept in memory, not promoted to registers across loops), and -O1.
+  (its file pattern does not match `_hot`), and the rest failed in that last pass. Tried on the hot file, each crashing on
+  the same function in about 2 minutes: -O2 with `-mllvm -do-counter-promotion=false`, -O1, and that one function left
+  uninstrumented with `-fprofile-list` (the list works, checked on a small file; the function's inlined callees bring
+  their counters). So the converter (`cellnative.py`, `compile_native`) now has a step for a counting build before the
+  lighter settings: files that still fail are listed in `<work>\pgo_skip_sources.txt` and built with
+  `-fno-profile-generate` (`NOPGO_SNIPPET`, only when `CELLNATIVE_PGO_GENERATE` is on, so the build with the counts
+  compiles them as always). They get no play data. Its failure pattern now also catches `ppu_recomp_hot.cpp`. The ten
+  files were put on the list by hand and the -O0 entry for `025` (which this build's fallback had written, and which
+  would have stayed for every later build) was removed. The pipeline was restarted at about 17:25. The PPU job
+  functions the job threads run (`func_00D4C6DC` and its callees) may be among the files with no counts; the SPU code,
+  the job programs and the runtime are all counted.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that

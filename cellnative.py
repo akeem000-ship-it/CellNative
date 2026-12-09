@@ -1218,7 +1218,7 @@ def make_project(tc, work, max_opt=False):
     # Files the compiler crashed on even one at a time are listed in <work>/o0_sources.txt
     # (compile_native) and built with -O0, which skips the passes that crash on giant functions.
     at = s.index("endif()", s.index(level + ';-g0")')) + len("endif()")
-    s = s[:at] + HOT_SNIPPET + O1_SNIPPET + O0_SNIPPET + s[at:]
+    s = s[:at] + HOT_SNIPPET + O1_SNIPPET + O0_SNIPPET + NOPGO_SNIPPET + s[at:]
     s = s.replace("install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)",
                   "install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin LIBRARY DESTINATION lib)")
     with open(cml, "w", encoding="utf-8") as f:
@@ -1261,6 +1261,25 @@ if(EXISTS "${CELLNATIVE_O0_LIST}")
         message(STATUS "CellNative: ${_n} lifted file(s) built with -O0")
         set_source_files_properties(${CELLNATIVE_O0_SOURCES} PROPERTIES
             COMPILE_OPTIONS "-w;-ffp-contract=off;-O0;-g0")
+    endif()
+endif()
+"""
+
+
+# A counting build (PGO): files the compiler crashed on with the counters in (NDK r28c's clang
+# crashes in the register coalescer on some of SSX's huge lifted functions with
+# -fprofile-generate, even with that function left out: its inlined callees bring their counters)
+# are listed in <work>/pgo_skip_sources.txt and compiled without the counters. They then get no
+# play data; nothing else about them changes. Only in a counting build.
+NOPGO_SNIPPET = r"""
+set(CELLNATIVE_NOPGO_LIST "${CMAKE_CURRENT_SOURCE_DIR}/../pgo_skip_sources.txt")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CELLNATIVE_NOPGO_LIST}")
+if(CELLNATIVE_PGO_GENERATE AND EXISTS "${CELLNATIVE_NOPGO_LIST}")
+    file(STRINGS "${CELLNATIVE_NOPGO_LIST}" CELLNATIVE_NOPGO_SOURCES)
+    if(CELLNATIVE_NOPGO_SOURCES)
+        list(LENGTH CELLNATIVE_NOPGO_SOURCES _n)
+        message(STATUS "CellNative: ${_n} lifted file(s) built without the counting build's counters")
+        set_property(SOURCE ${CELLNATIVE_NOPGO_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-fno-profile-generate")
     endif()
 endif()
 """
@@ -1482,7 +1501,8 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False,
              else f'-fprofile-use="{fwd(prof)}" {PGO_USE_FLAGS}' if mode == "use" else "")
     flags = ((cpu[0] if cpu else CPU_FLAGS) + " " + flags).strip()
     link = "-fprofile-generate" if mode == "generate" else ""
-    cfg += [f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_SHARED_LINKER_FLAGS={link}"]
+    cfg += [f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}", f"-DCMAKE_SHARED_LINKER_FLAGS={link}",
+            "-DCELLNATIVE_PGO_GENERATE=" + ("ON" if mode == "generate" else "OFF")]
     cfg += (["-DPORT_ENABLE_SPU=ON", "-DPORT_SPU_INPUTS=" + ";".join(fwd(s) for s in spu_inputs)]
             if spu_inputs else ["-DPORT_ENABLE_SPU=OFF", "-DPORT_SPU_INPUTS="])
     # Always passed (empty when there are none) so a cached value from an earlier build goes.
@@ -1508,7 +1528,7 @@ def configure(tc, work, recomp, spu_inputs, log, rep, build_type, max_opt=False,
     return build
 
 
-def compile_native(tc, work, build, jobs, log, rep, frac0, frac1, max_opt=False):
+def compile_native(tc, work, build, jobs, log, rep, frac0, frac1, max_opt=False, pgo_generate=False):
     """Compile with live progress and a time estimate from Ninja's [n/total] lines."""
     rep.stage(f"Compiling for Android ({jobs} at a time)")
     t0 = time.time()
@@ -1533,20 +1553,23 @@ def compile_native(tc, work, build, jobs, log, rep, frac0, frac1, max_opt=False)
     recomp = os.path.join(work, "recompiled")
 
     def on_any(line):
-        m = re.match(r"FAILED: .*?[/\\](ppu_recomp_\d+\.cpp)\.o\b", line)
+        m = re.match(r"FAILED: .*?[/\\](ppu_recomp_(?:\d+|hot)\.cpp)\.o\b", line)
         if m:
             failed.add(m.group(1))
         on_line(line)
 
     o0_list = os.path.join(work, "o0_sources.txt")
     o1_list = os.path.join(work, "o1_sources.txt")
+    nopgo_list = os.path.join(work, "pgo_skip_sources.txt")
 
     def listed(path):
         return set(open(path).read().split("\n")) - {""} if os.path.exists(path) else set()
 
     # 1: everything; 2: what failed, fewer at once (memory); then what still fails, one at a time
-    # with lighter settings: -O1 (maximum optimisation only), then -O0.
+    # with lighter settings: without the counters (a counting build only), -O1 (maximum
+    # optimisation only), then -O0.
     plan = ([(jobs, None)] + ([(max(1, jobs // 3), None)] if jobs > 1 else [])
+            + ([(max(1, jobs // 3), "nopgo")] if pgo_generate else [])
             + ([(1, "-O1")] if max_opt else []) + [(1, "-O0")])
     for i, (j, lighter) in enumerate(plan):
         try:
@@ -1556,16 +1579,20 @@ def compile_native(tc, work, build, jobs, log, rep, frac0, frac1, max_opt=False)
                     names = sorted(failed)
                     if not names:
                         raise CellNativeError("the compiler failed on a file that is not game code; see build.log")
-                    path = o1_list if lighter == "-O1" else o0_list
+                    path = nopgo_list if lighter == "nopgo" else o1_list if lighter == "-O1" else o0_list
                     with open(path, "w") as f:
                         f.write("\n".join(sorted(listed(path) | {fwd(os.path.join(recomp, n)) for n in names})) + "\n")
-                    if lighter == "-O1":
+                    if lighter == "nopgo":
+                        rep.log(f"Building {', '.join(names)} without the counting build's counters: the compiler "
+                                "crashes on them with the counters in. They get no play data.")
+                    elif lighter == "-O1":
                         rep.log(f"Building {', '.join(names)} at the normal setting (-O1): the compiler crashes on "
                                 "them at maximum optimisation. Everything else keeps -O2.")
                     else:
                         rep.log(f"Building {', '.join(names)} with lighter compiler settings (-O0): the compiler "
                                 "crashes on them at the normal setting. Those parts of the game run a bit slower.")
-                    rep.stage(f"Compiling the last files with lighter settings ({lighter})")
+                    rep.stage("Compiling the last files without the counters" if lighter == "nopgo"
+                              else f"Compiling the last files with lighter settings ({lighter})")
                     run([tc.cmake(), "-S", os.path.join(work, "project"), "-B", build], rep, log=log, quiet=True)
                 else:
                     rep.stage(f"Compiling the rest, {j} at a time")
@@ -1929,7 +1956,8 @@ def convert(game_path, *, elf=None, rap=None, disc_key=None, output_dir=None, jo
                 shutil.copy(spu_report, os.path.join(work, "spu_inventory.json"))
         build = configure(tc, work, recomp, [], log, rep, build_type, max_opt, pgo, cpu)
         stats["spu"] = False
-    libmain, compile_s = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95, max_opt)
+    libmain, compile_s = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95, max_opt,
+                                          pgo_generate=pgo[0] == "generate")
     stats["compile_s"] = round(compile_s)
 
     out_dir = output_dir or default_output_dir()
@@ -1962,7 +1990,7 @@ def build_test(*, output_dir=None, jobs=None, rep=None, pgo=("off", None)):
     elf, recomp = smoke_lift(tc, work, log, rep)
     rep.progress(0.1, "configuring")
     build = configure(tc, work, recomp, [], log, rep, "Release", pgo=pgo)
-    libmain, _ = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95)
+    libmain, _ = compile_native(tc, work, build, jobs, log, rep, 0.15, 0.95, pgo_generate=pgo[0] == "generate")
     out_dir = output_dir or default_output_dir()
     pack = make_pack(os.path.join(out_dir, f"{APP_NAME}-Test.cnpack"), title=f"{APP_NAME} Test",
                      title_id="CELLTEST1", version="1.0", libmain=libmain, elf=elf, icon=None, info=None, rep=rep)

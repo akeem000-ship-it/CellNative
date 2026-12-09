@@ -2385,6 +2385,21 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     threads holding the core. Not shown: the timeline does not record cores.
   - The 1 ms timeouts of the job threads in run93's stalls follow from the same delay: a proxy more than 1 ms late
     lets the waiting job thread's own timer run out first.
+- The SPU threads' cores in windows, run (9 December 04:28, run95, pack Z4, unattended, N21 +
+  `CELLNATIVE_CORES_SPU_TOGGLE=20`, `CELLNATIVE_CORES_SPU_ALT=0-5`; a start at skin 31.0 C; on the course from about
+  70 s, 151 course seconds, `complete after 240s`, no fault). Scored on the course as run96, the timeline at 130 s
+  (0-3) and 150 s (0-5):
+  - Late wakes (a woken SPU's nap ending 100 us or more after the wake): 77 of 698 (11%) on 0-5 against 160 of 848
+    (19%) on 0-3. Predicted under 10%: nearly.
+  - `[runq]`, the six SPU threads: 118 to 121 ms a second on 0-5 against 179 to 184 on 0-3. Predicted down by half:
+    down by a third.
+  - Sound on the course: 54.8 blocks a second on 0-5 against 65.9 on 0-3. Predicted 10 to 25% more: WRONG, 17% less.
+  - The cost: the frame rate the same (29.4 against 29.5), but every PPU thread waited more on 0-5, as cores 4-5 now
+    carry SPU threads too: the job threads 180 against 154 ms a second, the proxy 169 against 152, the Audio Job
+    Thread 132 against 119, `LoopRender` 114 against 74.
+  - So the SPU kernels' late wakes are partly a lack of cores, as run85 suggested, but giving them cores the
+    hand-out threads use costs the sound more than it gains. The chain is held more by the PPU hand-out side than
+    by the SPU side: the next test (the hand-out threads on 6-7, below) moves the other way.
 - Where the hand-out threads run (run95, sampled live: `/proc/<pid>/task/<tid>/stat` read in a loop for 20 s on
   the course, about 1,600 samples a thread): job thread 0 on core 5 82% of samples, job thread 1 on core 4 80%, the
   proxy and the Audio Job Thread on 4-5 80% and 73%. Each job thread was in state R (running or ready) 43% of

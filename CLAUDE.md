@@ -2973,6 +2973,9 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     in any pack. The round-trip and sound predictions lean on the runtime's PPU-side functions (the semaphores, the
     reservations), which are counted. Restarted at about 17:50 with the eight crashing files at -O0
     (`o0_sources.txt`; `025` and the hot file taken off it, they compile at their normal settings).
+  - That counting build finished at 19:21 (9 December): compiled, linked and written as a pack with no further failure
+    (`libmain.so` 1.98 GB in the build tree with its symbols). The pipeline now waits for the phone on USB to send it,
+    play run108 for the counts and build the PGO pack; nothing of run108, run109 or run110 has run yet.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that

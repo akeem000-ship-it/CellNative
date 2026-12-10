@@ -2976,6 +2976,11 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
   - That counting build finished at 19:21 (9 December): compiled, linked and written as a pack with no further failure
     (`libmain.so` 1.98 GB in the build tree with its symbols). The pipeline now waits for the phone on USB to send it,
     play run108 for the counts and build the PGO pack; nothing of run108, run109 or run110 has run yet.
+  - Run108 (9 December 23:04, the counting pack sent at 23:01): a person took the controls at 89 s and the game was
+    closed at 116 s, about 50 s into the course; the log stops there with no `[run] complete`. Its count file was
+    written anyway (50 MB) and merges cleanly with `llvm-profdata` (65,360 functions). So the counts are of the logos,
+    the menus and under a minute of the course, less than planned. The build with them started at 23:20; the pipeline
+    sends it only when no game process runs, then plays run109 and run110.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that

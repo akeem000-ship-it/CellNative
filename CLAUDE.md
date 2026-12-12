@@ -2981,6 +2981,12 @@ Reading a log: `[RSX FPS]` (frame rate, GPU wait), `[RSX wait]` (which call wait
     written anyway (50 MB) and merges cleanly with `llvm-profdata` (65,360 functions). So the counts are of the logos,
     the menus and under a minute of the course, less than planned. The build with them started at 23:20; the pipeline
     sends it only when no game process runs, then plays run109 and run110.
+  - The PGO build (11 December by the PC's clock, which jumped from 9 December 23:09 to 11 December while it ran)
+    stopped at its last pass at 22:31: the -O0 list held only `ppu_recomp_hot.cpp`, which clang now crashed on twice
+    with the counts, and the eight files above crashed again. With all nine listed by hand it finished at 22:35 (pack
+    518 MB, `libmain.so` 1.66 GB with symbols). So the PGO pack has the hot file (the hot list's PPU functions) at -O0
+    as well, where run105's pack had it at its normal setting: run109's round-trip and sound figures carry that
+    confound; its SPU figures (cycles a sound job) do not touch the file. The pack waits for the phone on USB.
 - The VMX float ops with NEON, drafted for after the PGO runs (9 December afternoon; in the session's scratchpad only,
   `vmxneon/`, NOT in the tree, NOT run). The lifted PPU code calls `vmx_vmaddfp` at 115,185 places, `vmx_vaddfp` at
   42,619 and `vmx_vnmsubfp` at 22,172 (`vmx_vsubfp` 15,738); each is a scalar loop over four lanes that clang does not inline in files that
